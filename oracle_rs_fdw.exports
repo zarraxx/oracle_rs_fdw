@@ -1,0 +1,14 @@
+{
+    global:
+        Pg_magic_func;
+        _PG_init;
+        _PG_fini;
+        pg_finfo_oracle_rs_fdw_*;
+        oracle_rs_fdw_handler;
+        oracle_rs_fdw_validator;
+        oracle_rs_fdw_diag;
+        oracle_rs_fdw_close_connections;
+        oracle_rs_fdw_execute;
+    local:
+        *;
+};

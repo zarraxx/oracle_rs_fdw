@@ -1,0 +1,5 @@
+# psql expected output intentionally contains alignment/trailing spaces.
+/expected/*.out -whitespace
+
+# Unified patch context lines contain significant single-space prefixes.
+/dev/patches/*.patch -whitespace

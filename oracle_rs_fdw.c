@@ -1,6 +1,6 @@
 /*-------------------------------------------------------------------------
  *
- * oracle_fdw.c
+ * oracle_rs_fdw.c
  * 		PostgreSQL-related functions for Oracle foreign data wrapper.
  *
  *-------------------------------------------------------------------------
@@ -108,7 +108,10 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include "oracle_fdw.h"
+#include "oracle_rs_fdw.h"
+#ifdef ORACLE_RS_BACKEND_RUST
+#include "include/rsdk.h"
+#endif
 
 /* defined in backend/commands/analyze.c */
 #ifndef WIDTH_THRESHOLD
@@ -161,7 +164,7 @@
 #endif  /* PG_VERSION_NUM */
 
 #if PG_VERSION_NUM >= 180000
-PG_MODULE_MAGIC_EXT(.name = "oracle_fdw", .version = ORACLE_FDW_VERSION);
+PG_MODULE_MAGIC_EXT(.name = "oracle_rs_fdw", .version = ORACLE_RS_FDW_VERSION);
 #else
 PG_MODULE_MAGIC;
 #endif
@@ -223,7 +226,7 @@ struct OracleFdwOption
 typedef enum { CASE_KEEP, CASE_LOWER, CASE_SMART } fold_t;
 
 /*
- * Valid options for oracle_fdw.
+ * Valid options for oracle_rs_fdw.
  */
 static struct OracleFdwOption valid_options[] = {
 	{OPT_NLS_LANG, ForeignDataWrapperRelationId, false},
@@ -313,17 +316,17 @@ struct OracleFdwState {
 /*
  * SQL functions
  */
-extern PGDLLEXPORT Datum oracle_fdw_handler(PG_FUNCTION_ARGS);
-extern PGDLLEXPORT Datum oracle_fdw_validator(PG_FUNCTION_ARGS);
-extern PGDLLEXPORT Datum oracle_close_connections(PG_FUNCTION_ARGS);
-extern PGDLLEXPORT Datum oracle_diag(PG_FUNCTION_ARGS);
-extern PGDLLEXPORT Datum oracle_execute(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum oracle_rs_fdw_handler(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum oracle_rs_fdw_validator(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum oracle_rs_fdw_close_connections(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum oracle_rs_fdw_diag(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum oracle_rs_fdw_execute(PG_FUNCTION_ARGS);
 
-PG_FUNCTION_INFO_V1(oracle_fdw_handler);
-PG_FUNCTION_INFO_V1(oracle_fdw_validator);
-PG_FUNCTION_INFO_V1(oracle_close_connections);
-PG_FUNCTION_INFO_V1(oracle_diag);
-PG_FUNCTION_INFO_V1(oracle_execute);
+PG_FUNCTION_INFO_V1(oracle_rs_fdw_handler);
+PG_FUNCTION_INFO_V1(oracle_rs_fdw_validator);
+PG_FUNCTION_INFO_V1(oracle_rs_fdw_close_connections);
+PG_FUNCTION_INFO_V1(oracle_rs_fdw_diag);
+PG_FUNCTION_INFO_V1(oracle_rs_fdw_execute);
 
 /*
  * on-load initializer
@@ -427,6 +430,7 @@ static bool pushdownOrderBy(PlannerInfo *root, RelOptInfo *baserel, struct Oracl
 /* this is new in PostgreSQL v15 */
 struct pg_itm
 {
+
 	int         tm_usec;
 	int         tm_sec;
 	int         tm_min;
@@ -449,7 +453,7 @@ static void interval2itm(Interval span, struct pg_itm *itm);
  * to callback routines.
  */
 PGDLLEXPORT Datum
-oracle_fdw_handler(PG_FUNCTION_ARGS)
+oracle_rs_fdw_handler(PG_FUNCTION_ARGS)
 {
 	FdwRoutine *fdwroutine = makeNode(FdwRoutine);
 
@@ -486,15 +490,15 @@ oracle_fdw_handler(PG_FUNCTION_ARGS)
 }
 
 /*
- * oracle_fdw_validator
+ * oracle_rs_fdw_validator
  * 		Validate the generic options given to a FOREIGN DATA WRAPPER, SERVER,
- * 		USER MAPPING or FOREIGN TABLE that uses oracle_fdw.
+ * 		USER MAPPING or FOREIGN TABLE that uses oracle_rs_fdw.
  *
  * 		Raise an ERROR if the option or its value are considered invalid
  * 		or a required option is missing.
  */
 PGDLLEXPORT Datum
-oracle_fdw_validator(PG_FUNCTION_ARGS)
+oracle_rs_fdw_validator(PG_FUNCTION_ARGS)
 {
 	List *options_list = untransformRelOptions(PG_GETARG_DATUM(0));
 	Oid catalog = PG_GETARG_OID(1);
@@ -503,7 +507,7 @@ oracle_fdw_validator(PG_FUNCTION_ARGS)
 	int i;
 
 	/*
-	 * Check that only options supported by oracle_fdw, and allowed for the
+	 * Check that only options supported by oracle_rs_fdw, and allowed for the
 	 * current object type, are given.
 	 */
 
@@ -655,11 +659,11 @@ oracle_fdw_validator(PG_FUNCTION_ARGS)
 }
 
 /*
- * oracle_close_connections
+ * oracle_rs_fdw_close_connections
  * 		Close all open Oracle connections.
  */
 PGDLLEXPORT Datum
-oracle_close_connections(PG_FUNCTION_ARGS)
+oracle_rs_fdw_close_connections(PG_FUNCTION_ARGS)
 {
 	if (dml_in_transaction)
 		ereport(ERROR,
@@ -667,20 +671,20 @@ oracle_close_connections(PG_FUNCTION_ARGS)
 				errmsg("connections with an active transaction cannot be closed"),
 				errhint("The transaction that modified Oracle data must be closed first.")));
 
-	elog(DEBUG1, "oracle_fdw: close all Oracle connections");
+	elog(DEBUG1, "oracle_rs_fdw: close all Oracle connections");
 	oracleCloseConnections();
 
 	PG_RETURN_VOID();
 }
 
 /*
- * oracle_diag
+ * oracle_rs_fdw_diag
  * 		Get the Oracle client version.
  * 		If a non-NULL argument is supplied, it must be a foreign server name.
  * 		In this case, the remote server version is returned as well.
  */
 PGDLLEXPORT Datum
-oracle_diag(PG_FUNCTION_ARGS)
+oracle_rs_fdw_diag(PG_FUNCTION_ARGS)
 {
 	char *pgversion;
 	int major, minor, update, patch, port_patch;
@@ -689,7 +693,7 @@ oracle_diag(PG_FUNCTION_ARGS)
 	/*
 	 * Get the PostgreSQL server version.
 	 * We cannot use PG_VERSION because that would give the version against which
-	 * oracle_fdw was compiled, not the version it is running with.
+	 * oracle_rs_fdw was compiled, not the version it is running with.
 	 */
 	pgversion = GetConfigOptionByName("server_version", NULL);
 
@@ -697,10 +701,21 @@ oracle_diag(PG_FUNCTION_ARGS)
 	oracleClientVersion(&major, &minor, &update, &patch, &port_patch);
 
 	initStringInfo(&version);
-	appendStringInfo(&version, "oracle_fdw %s, PostgreSQL %s, Oracle client %d.%d.%d.%d.%d",
-					ORACLE_FDW_VERSION,
+#ifdef ORACLE_RS_BACKEND_RUST
+	{
+		RsdkAbiInfo info;
+		if (rsdk_get_abi_info(RSDK_ABI_VERSION, sizeof(info), &info) != RSDK_OK)
+			ereport(ERROR, (errcode(ERRCODE_FDW_ERROR), errmsg("Rust SDK ABI mismatch")));
+		appendStringInfo(&version, "oracle_rs_fdw %s, PostgreSQL %s, Rust SDK %s, capabilities=0x%llx",
+			ORACLE_RS_FDW_VERSION, pgversion, (const char *)info.sdk_version,
+			(unsigned long long)info.capabilities);
+	}
+#else
+	appendStringInfo(&version, "oracle_rs_fdw %s, PostgreSQL %s, Oracle client %d.%d.%d.%d.%d",
+					ORACLE_RS_FDW_VERSION,
 					pgversion,
 					major, minor, update, patch, port_patch);
+#endif
 
 	if (PG_ARGISNULL(0))
 	{
@@ -743,11 +758,11 @@ oracle_diag(PG_FUNCTION_ARGS)
 }
 
 /*
- * oracle_execute
+ * oracle_rs_fdw_execute
  * 		Execute a statement that returns no result values on a foreign server.
  */
 PGDLLEXPORT Datum
-oracle_execute(PG_FUNCTION_ARGS)
+oracle_rs_fdw_execute(PG_FUNCTION_ARGS)
 {
 	Name srvname = PG_GETARG_NAME(0);
 	char *stmt = text_to_cstring(PG_GETARG_TEXT_PP(1));
@@ -784,7 +799,7 @@ _PG_init(void)
 			|| (pgver >= 150000 && pgver <= 150001))
 		ereport(ERROR,
 				(errcode(ERRCODE_EXTERNAL_ROUTINE_INVOCATION_EXCEPTION),
-				errmsg("PostgreSQL version \"%s\" not supported by oracle_fdw",
+				errmsg("PostgreSQL version \"%s\" not supported by oracle_rs_fdw",
 					   GetConfigOptionByName("server_version", NULL)),
 				errhint("You'll have to update PostgreSQL to a later minor release.")));
 
@@ -817,7 +832,7 @@ oracleGetForeignRelSize(PlannerInfo *root, RelOptInfo *baserel, Oid foreigntable
 	check_user = getRTEPermissionInfo(root->parse->rteperminfos, rte)->checkAsUser;
 #endif  /* PG_VERSION_NUM < 160000 */
 
-	elog(DEBUG1, "oracle_fdw: plan foreign table scan");
+	elog(DEBUG1, "oracle_rs_fdw: plan foreign table scan");
 
 	/*
 	 * Get connection options, connect and get the remote table description.
@@ -950,13 +965,13 @@ oracleGetForeignJoinPaths(PlannerInfo *root,
 	 */
 	if (root->parse->commandType != CMD_SELECT)
 	{
-		elog(DEBUG2, "oracle_fdw: don't push down join because it is no SELECT");
+		elog(DEBUG2, "oracle_rs_fdw: don't push down join because it is no SELECT");
 		return;
 	}
 
 	if (root->rowMarks)
 	{
-		elog(DEBUG2, "oracle_fdw: don't push down join with FOR UPDATE");
+		elog(DEBUG2, "oracle_rs_fdw: don't push down join with FOR UPDATE");
 		return;
 	}
 
@@ -1181,7 +1196,7 @@ ForeignScan
 
 	/* create remote query */
 	fdwState->query = createQuery(fdwState, foreignrel, for_update, best_path->path.pathkeys);
-	elog(DEBUG1, "oracle_fdw: remote query is: %s", fdwState->query);
+	elog(DEBUG1, "oracle_rs_fdw: remote query is: %s", fdwState->query);
 
 	/* get PostgreSQL column data types, check that they match Oracle's */
 	for (i=0; i<fdwState->oraTable->ncols; ++i)
@@ -1234,7 +1249,7 @@ oracleExplainForeignScan(ForeignScanState *node, ExplainState *es)
 	char **plan;
 	int nrows, i;
 
-	elog(DEBUG1, "oracle_fdw: explain foreign table scan");
+	elog(DEBUG1, "oracle_rs_fdw: explain foreign table scan");
 
 	/* show query */
 	ExplainPropertyText("Oracle query", fdw_state->query, es);
@@ -1331,9 +1346,9 @@ oracleBeginForeignScan(ForeignScanState *node, int eflags)
 	}
 
 	if (node->ss.ss_currentRelation)
-		elog(DEBUG1, "oracle_fdw: begin foreign table scan on %d", RelationGetRelid(node->ss.ss_currentRelation));
+		elog(DEBUG1, "oracle_rs_fdw: begin foreign table scan on %d", RelationGetRelid(node->ss.ss_currentRelation));
 	else
-		elog(DEBUG1, "oracle_fdw: begin foreign join");
+		elog(DEBUG1, "oracle_rs_fdw: begin foreign join");
 
 	/* connect to Oracle database */
 	fdw_state->session = oracleGetSession(
@@ -1378,7 +1393,7 @@ oracleIterateForeignScan(ForeignScanState *node)
 		char *paramInfo = setSelectParameters(fdw_state->paramList, econtext);
 
 		/* execute the Oracle statement and fetch the first row */
-		elog(DEBUG1, "oracle_fdw: execute query in foreign table scan %s", paramInfo);
+		elog(DEBUG1, "oracle_rs_fdw: execute query in foreign table scan %s", paramInfo);
 
 		oraclePrepareQuery(fdw_state->session, fdw_state->query, fdw_state->oraTable,
 			fdw_state->prefetch, fdw_state->lob_prefetch);
@@ -1386,7 +1401,7 @@ oracleIterateForeignScan(ForeignScanState *node)
 			fdw_state->paramList, fdw_state->prefetch);
 	}
 
-	elog(DEBUG3, "oracle_fdw: get next row in foreign table scan");
+	elog(DEBUG3, "oracle_rs_fdw: get next row in foreign table scan");
 
 	/* fetch the next result row */
 	index = oracleFetchNext(fdw_state->session, fdw_state->prefetch);
@@ -1423,7 +1438,7 @@ oracleEndForeignScan(ForeignScanState *node)
 {
 	struct OracleFdwState *fdw_state = (struct OracleFdwState *)node->fdw_state;
 
-	elog(DEBUG1, "oracle_fdw: end foreign table scan");
+	elog(DEBUG1, "oracle_rs_fdw: end foreign table scan");
 
 	/* release the Oracle session */
 	oracleCloseStatement(fdw_state->session);
@@ -1441,7 +1456,7 @@ oracleReScanForeignScan(ForeignScanState *node)
 {
 	struct OracleFdwState *fdw_state = (struct OracleFdwState *)node->fdw_state;
 
-	elog(DEBUG1, "oracle_fdw: restart foreign table scan");
+	elog(DEBUG1, "oracle_rs_fdw: restart foreign table scan");
 
 	/* close open Oracle statement if there is one */
 	oracleCloseStatement(fdw_state->session);
@@ -1471,7 +1486,7 @@ oracleAddForeignUpdateTargets(
 	int i;
 	bool has_key = false;
 
-	elog(DEBUG1, "oracle_fdw: add target columns for update on %d", relid);
+	elog(DEBUG1, "oracle_rs_fdw: add target columns for update on %d", relid);
 
 	/* loop through all columns of the foreign table */
 	for (i=0; i<tupdesc->natts; ++i)
@@ -1582,7 +1597,7 @@ oraclePlanForeignModify(PlannerInfo *root, ModifyTable *plan, Index resultRelati
 	 * Get all updated columns.
 	 * For PostgreSQL v12 and better, we have to consider generated columns.
 	 * This changed quite a bit over the versions.
-	 * Note also that this changed in 13.10, 14.7 and 15.2, so oracle_fdw
+	 * Note also that this changed in 13.10, 14.7 and 15.2, so oracle_rs_fdw
 	 * won't build with older minor versions.
 	 */
 	if (operation == CMD_UPDATE)
@@ -1810,7 +1825,7 @@ oraclePlanForeignModify(PlannerInfo *root, ModifyTable *plan, Index resultRelati
 
 	fdwState->query = sql.data;
 
-	elog(DEBUG1, "oracle_fdw: remote statement is: %s", fdwState->query);
+	elog(DEBUG1, "oracle_rs_fdw: remote statement is: %s", fdwState->query);
 
 	/* return a serialized form of the plan state */
 	return serializePlanData(fdwState);
@@ -1837,7 +1852,7 @@ oracleBeginForeignModify(ModifyTableState *mtstate, ResultRelInfo *rinfo, List *
 	Plan *subplan = outerPlanState(mtstate)->plan;
 #endif
 
-	elog(DEBUG1, "oracle_fdw: begin foreign table modify on %d", RelationGetRelid(rinfo->ri_RelationDesc));
+	elog(DEBUG1, "oracle_rs_fdw: begin foreign table modify on %d", RelationGetRelid(rinfo->ri_RelationDesc));
 
 	rinfo->ri_FdwState = fdw_state;
 
@@ -1885,7 +1900,7 @@ oracleBeginForeignModify(ModifyTableState *mtstate, ResultRelInfo *rinfo, List *
 
 	/* create a memory context for short-lived memory */
 	fdw_state->temp_cxt = AllocSetContextCreate(estate->es_query_cxt,
-							"oracle_fdw temporary data",
+							"oracle_rs_fdw temporary data",
 							ALLOCSET_SMALL_SIZES);
 }
 
@@ -1910,7 +1925,7 @@ void oracleBeginForeignInsert(ModifyTableState *mtstate, ResultRelInfo *rinfo)
 	int i;
 	Oid check_user;
 
-	elog(DEBUG3, "oracle_fdw: execute foreign table COPY on %d", RelationGetRelid(rel));
+	elog(DEBUG3, "oracle_rs_fdw: execute foreign table COPY on %d", RelationGetRelid(rel));
 
 	/* we don't support INSERT ... ON CONFLICT */
 	if (plan && plan->onConflictAction != ONCONFLICT_NONE)
@@ -2039,7 +2054,7 @@ void oracleBeginForeignInsert(ModifyTableState *mtstate, ResultRelInfo *rinfo)
 
 	/* create a memory context for short-lived memory */
 	fdw_state->temp_cxt = AllocSetContextCreate(estate->es_query_cxt,
-							"oracle_fdw temporary data",
+							"oracle_rs_fdw temporary data",
 							ALLOCSET_SMALL_SIZES);
 
 	rinfo->ri_FdwState = (void *)fdw_state;
@@ -2050,7 +2065,7 @@ oracleEndForeignInsert(EState *estate, ResultRelInfo *rinfo)
 {
 	struct OracleFdwState *fdw_state = (struct OracleFdwState *)rinfo->ri_FdwState;
 
-	elog(DEBUG3, "oracle_fdw: end foreign table COPY on %d", RelationGetRelid(rinfo->ri_RelationDesc));
+	elog(DEBUG3, "oracle_rs_fdw: end foreign table COPY on %d", RelationGetRelid(rinfo->ri_RelationDesc));
 
 	MemoryContextDelete(fdw_state->temp_cxt);
 
@@ -2073,7 +2088,7 @@ oracleExecForeignInsert(EState *estate, ResultRelInfo *rinfo, TupleTableSlot *sl
 	unsigned int rows;
 	MemoryContext oldcontext;
 
-	elog(DEBUG3, "oracle_fdw: execute foreign table insert on %d", RelationGetRelid(rinfo->ri_RelationDesc));
+	elog(DEBUG3, "oracle_rs_fdw: execute foreign table insert on %d", RelationGetRelid(rinfo->ri_RelationDesc));
 
 	dml_in_transaction = true;
 
@@ -2122,7 +2137,7 @@ oracleExecForeignUpdate(EState *estate, ResultRelInfo *rinfo, TupleTableSlot *sl
 	unsigned int rows;
 	MemoryContext oldcontext;
 
-	elog(DEBUG3, "oracle_fdw: execute foreign table update on %d", RelationGetRelid(rinfo->ri_RelationDesc));
+	elog(DEBUG3, "oracle_rs_fdw: execute foreign table update on %d", RelationGetRelid(rinfo->ri_RelationDesc));
 
 	dml_in_transaction = true;
 
@@ -2172,7 +2187,7 @@ oracleExecForeignDelete(EState *estate, ResultRelInfo *rinfo, TupleTableSlot *sl
 	int rows;
 	MemoryContext oldcontext;
 
-	elog(DEBUG3, "oracle_fdw: execute foreign table delete on %d", RelationGetRelid(rinfo->ri_RelationDesc));
+	elog(DEBUG3, "oracle_rs_fdw: execute foreign table delete on %d", RelationGetRelid(rinfo->ri_RelationDesc));
 
 	dml_in_transaction = true;
 
@@ -2218,7 +2233,7 @@ void
 oracleEndForeignModify(EState *estate, ResultRelInfo *rinfo){
 	struct OracleFdwState *fdw_state = (struct OracleFdwState *)rinfo->ri_FdwState;
 
-	elog(DEBUG1, "oracle_fdw: end foreign table modify on %d", RelationGetRelid(rinfo->ri_RelationDesc));
+	elog(DEBUG1, "oracle_rs_fdw: end foreign table modify on %d", RelationGetRelid(rinfo->ri_RelationDesc));
 
 	MemoryContextDelete(fdw_state->temp_cxt);
 
@@ -2237,7 +2252,7 @@ void
 oracleExplainForeignModify(ModifyTableState *mtstate, ResultRelInfo *rinfo, List *fdw_private, int subplan_index, struct ExplainState *es){
 	struct OracleFdwState *fdw_state = (struct OracleFdwState *)rinfo->ri_FdwState;
 
-	elog(DEBUG1, "oracle_fdw: explain foreign table modify on %d", RelationGetRelid(rinfo->ri_RelationDesc));
+	elog(DEBUG1, "oracle_rs_fdw: explain foreign table modify on %d", RelationGetRelid(rinfo->ri_RelationDesc));
 
 	/* show query */
 	ExplainPropertyText("Oracle statement", fdw_state->query, es);
@@ -2488,7 +2503,7 @@ oracleImportForeignSchema(ImportForeignSchemaStmt *stmt, Oid serverOid)
 			limit_to = limit.data;
 	}
 
-	elog(DEBUG1, "oracle_fdw: import schema \"%s\" from foreign server \"%s\"", stmt->remote_schema, server->servername);
+	elog(DEBUG1, "oracle_rs_fdw: import schema \"%s\" from foreign server \"%s\"", stmt->remote_schema, server->servername);
 
 	/* guess a good NLS_LANG environment setting */
 	nls_lang = guessNlsLang(nls_lang);
@@ -2838,7 +2853,7 @@ struct OracleFdwState
 
 /*
  * oracleGetOptions
- * 		Fetch the options for an oracle_fdw foreign table.
+ * 		Fetch the options for an oracle_rs_fdw foreign table.
  * 		Returns a union of the options of the foreign data wrapper,
  * 		the foreign server, the user mapping and the foreign table,
  * 		in that order.  Column options are ignored.
@@ -3631,13 +3646,13 @@ acquireSampleRowsFunc(Relation relation, int elevel, HeapTuple *rows, int targro
 	MemoryContext old_cxt, tmp_cxt;
 	unsigned int index;
 
-	elog(DEBUG1, "oracle_fdw: analyze foreign table %d", RelationGetRelid(relation));
+	elog(DEBUG1, "oracle_rs_fdw: analyze foreign table %d", RelationGetRelid(relation));
 
 	*totalrows = 0;
 
 	/* create a memory context for short-lived data in convertTuple() */
 	tmp_cxt = AllocSetContextCreate(CurrentMemoryContext,
-								"oracle_fdw temporary data",
+								"oracle_rs_fdw temporary data",
 								ALLOCSET_SMALL_SIZES);
 
 	/* Prepare for sampling rows */
@@ -3674,7 +3689,7 @@ acquireSampleRowsFunc(Relation relation, int elevel, HeapTuple *rows, int targro
 			fdw_state->oraTable->cols[i]->used = 1;
 
 			/* allocate memory for return value */
-			fdw_state->oraTable->cols[i]->val = (char *)palloc(fdw_state->oraTable->cols[i]->val_size * fdw_state->prefetch);
+			fdw_state->oraTable->cols[i]->val = (char *)palloc((Size)fdw_state->oraTable->cols[i]->val_size * fdw_state->prefetch);
 			fdw_state->oraTable->cols[i]->val_len = (uint16 *)palloc(sizeof(uint16) * fdw_state->prefetch);
 			fdw_state->oraTable->cols[i]->val_len4 = 0;
 			fdw_state->oraTable->cols[i]->val_null = (int16 *)palloc(sizeof(int16) * fdw_state->prefetch);
@@ -3704,7 +3719,7 @@ acquireSampleRowsFunc(Relation relation, int elevel, HeapTuple *rows, int targro
 		appendStringInfo(&query, " SAMPLE BLOCK (%f)", sample_percent);
 
 	fdw_state->query = query.data;
-	elog(DEBUG1, "oracle_fdw: remote query is %s", fdw_state->query);
+	elog(DEBUG1, "oracle_rs_fdw: remote query is %s", fdw_state->query);
 
 	/* get PostgreSQL column data types, check that they match Oracle's */
 	for (i=0; i<fdw_state->oraTable->ncols; ++i)
@@ -3793,6 +3808,14 @@ acquireSampleRowsFunc(Relation relation, int elevel, HeapTuple *rows, int targro
 void
 appendAsType(StringInfoData *dest, const char *s, Oid type)
 {
+#ifdef ORACLE_RS_BACKEND_RUST
+    /* XML input is a temporary CLOB locator; Oracle requires its constructor. */
+    if (type == XMLOID)
+    {
+        appendStringInfo(dest, "CASE WHEN %s IS NULL THEN NULL ELSE XMLTYPE(%s) END", s, s);
+        return;
+    }
+#endif
 	switch (type)
 	{
 		case DATEOID:
@@ -5159,7 +5182,7 @@ getUsedColumns(Expr *expr, struct oraTable *oraTable, int foreignrelid)
 			 */
 			ereport(ERROR,
 					(errcode(ERRCODE_FDW_UNABLE_TO_CREATE_REPLY),
-					errmsg("Internal oracle_fdw error: encountered unknown node type %d.", expr->type)));
+					errmsg("Internal oracle_rs_fdw error: encountered unknown node type %d.", expr->type)));
 	}
 }
 
@@ -5428,7 +5451,7 @@ char
 		appendStringInfo(&buf, "NLS_LANG=%s", nls_lang);
 	}
 
-	elog(DEBUG1, "oracle_fdw: set %s", buf.data);
+	elog(DEBUG1, "oracle_rs_fdw: set %s", buf.data);
 
 	return buf.data;
 }
@@ -5445,7 +5468,7 @@ getTimezone()
 	initStringInfo(&buf);
 	appendStringInfo(&buf, "ORA_SDTZ=%s", pg_get_timezone_name(session_timezone));
 
-	elog(DEBUG1, "oracle_fdw: set %s", buf.data);
+	elog(DEBUG1, "oracle_rs_fdw: set %s", buf.data);
 	return buf.data;
 }
 
@@ -6717,7 +6740,11 @@ convertTuple(struct OracleFdwState *fdw_state, unsigned int index, Datum *values
 		if (fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_BLOB
 				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_BFILE
 				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_CLOB
-				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_NCLOB)
+				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_NCLOB
+#ifdef ORACLE_RS_BACKEND_RUST
+                || fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_XMLTYPE
+#endif
+                )
 		{
 			/* for LOBs, get the actual LOB contents (palloc'ed) */
 			oracleGetLob(fdw_state->session,
@@ -6744,7 +6771,13 @@ convertTuple(struct OracleFdwState *fdw_state, unsigned int index, Datum *values
 				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_LONGRAW)
 		{
 			/* for LONG and LONG RAW, the first 4 bytes contain the length */
-			value_len = *((int32 *)oraval);
+			#ifdef ORACLE_RS_BACKEND_RUST
+            int32 long_length;
+            memcpy(&long_length, oraval, sizeof(long_length));
+            value_len = long_length;
+#else
+            value_len = *((int32 *)oraval);
+#endif
 			/* the rest is the actual data */
 			value = oraval + 4;
 			/* terminating zero byte (needed for LONGs) */
@@ -6896,7 +6929,11 @@ convertTuple(struct OracleFdwState *fdw_state, unsigned int index, Datum *values
 		if (fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_BLOB
 				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_BFILE
 				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_CLOB
-				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_NCLOB)
+				|| fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_NCLOB
+#ifdef ORACLE_RS_BACKEND_RUST
+                || fdw_state->oraTable->cols[i]->oratype == ORA_TYPE_XMLTYPE
+#endif
+                )
 			pfree(value);
 	}
 }
@@ -7358,7 +7395,7 @@ initializePostGIS()
 		 */
 		if (GEOMETRYOID != InvalidOid)
 		{
-			elog(DEBUG1, "oracle_fdw: more than one PostGIS installation found, giving up");
+			elog(DEBUG1, "oracle_rs_fdw: more than one PostGIS installation found, giving up");
 
 			GEOMETRYOID = InvalidOid;
 			break;
@@ -7367,7 +7404,7 @@ initializePostGIS()
 		/* "geometry" is the return type of the "geometry_recv" function */
 		GEOMETRYOID = procform->prorettype;
 
-		elog(DEBUG1, "oracle_fdw: PostGIS is installed, GEOMETRYOID = %d", GEOMETRYOID);
+		elog(DEBUG1, "oracle_rs_fdw: PostGIS is installed, GEOMETRYOID = %d", GEOMETRYOID);
 	}
 	ReleaseSysCacheList(catlist);
 }

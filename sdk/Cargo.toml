@@ -1,0 +1,16 @@
+[package]
+name = "oracle_rs_fdw_sdk"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "PostgreSQL"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+oracledb = { path = "../../rust-oracledb" }
+
+[profile.release]
+panic = "unwind"

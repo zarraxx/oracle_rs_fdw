@@ -1,7 +1,7 @@
 #include "postgres.h"
 #include "utils\elog.h"
 
-#include "..\oracle_fdw.h"
+#include "..\oracle_rs_fdw.h"
 
 #include <windows.h>
 

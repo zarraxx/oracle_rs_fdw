@@ -5,17 +5,17 @@
 
 SET client_min_messages = WARNING;
 
-CREATE EXTENSION oracle_fdw;
+CREATE EXTENSION oracle_rs_fdw;
 
 -- TWO_TASK or ORACLE_HOME and ORACLE_SID must be set in the server's environment for this to work
-CREATE SERVER oracle FOREIGN DATA WRAPPER oracle_fdw OPTIONS (dbserver '', isolation_level 'read_committed', nchar 'true', set_timezone 'true');
+CREATE SERVER oracle FOREIGN DATA WRAPPER oracle_rs_fdw OPTIONS (dbserver '', isolation_level 'read_committed', nchar 'true', set_timezone 'true');
 
 CREATE USER MAPPING FOR CURRENT_ROLE SERVER oracle OPTIONS (user 'SCOTT', password 'tiger');
 
 -- drop the Oracle objects if they exist
 DO
 $$BEGIN
-   SELECT oracle_execute('oracle', 'DROP VIEW scott.ttv');
+   SELECT oracle_rs_fdw_execute('oracle', 'DROP VIEW scott.ttv');
 EXCEPTION
    WHEN OTHERS THEN
       NULL;
@@ -23,7 +23,7 @@ END;$$;
 
 DO
 $$BEGIN
-   SELECT oracle_execute('oracle', 'DROP TABLE scott.typetest1 PURGE');
+   SELECT oracle_rs_fdw_execute('oracle', 'DROP TABLE scott.typetest1 PURGE');
 EXCEPTION
    WHEN OTHERS THEN
       NULL;
@@ -31,7 +31,7 @@ END;$$;
 
 DO
 $$BEGIN
-   SELECT oracle_execute('oracle', 'DROP MATERIALIZED VIEW scott.mattest2');
+   SELECT oracle_rs_fdw_execute('oracle', 'DROP MATERIALIZED VIEW scott.mattest2');
 EXCEPTION
    WHEN OTHERS THEN
       NULL;
@@ -39,7 +39,7 @@ END;$$;
 
 DO
 $$BEGIN
-   SELECT oracle_execute('oracle', 'DROP TABLE scott.typetest2 PURGE');
+   SELECT oracle_rs_fdw_execute('oracle', 'DROP TABLE scott.typetest2 PURGE');
 EXCEPTION
    WHEN OTHERS THEN
       NULL;
@@ -47,13 +47,13 @@ END;$$;
 
 DO
 $$BEGIN
-   SELECT oracle_execute('oracle', 'DROP TABLE scott.gis PURGE');
+   SELECT oracle_rs_fdw_execute('oracle', 'DROP TABLE scott.gis PURGE');
 EXCEPTION
    WHEN OTHERS THEN
       NULL;
 END;$$;
 
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'CREATE TABLE scott.typetest1 (\n'
           '   id  NUMBER(5)\n'
@@ -79,13 +79,13 @@ SELECT oracle_execute(
           ') SEGMENT CREATION IMMEDIATE'
        );
 
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'CREATE VIEW scott.ttv AS\n'
           'SELECT id, vc FROM scott.typetest1'
        );
 
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'CREATE TABLE scott.typetest2 (\n'
           '   id  NUMBER(5)\n'
@@ -96,7 +96,7 @@ SELECT oracle_execute(
           ') SEGMENT CREATION IMMEDIATE'
        );
 
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'CREATE TABLE scott.gis (\n'
           '   id  NUMBER(5) PRIMARY KEY,\n'
@@ -105,21 +105,21 @@ SELECT oracle_execute(
        );
 
 -- gather statistics
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'BEGIN\n'
           '   DBMS_STATS.GATHER_TABLE_STATS (''SCOTT'', ''TYPETEST1'', NULL, 100);\n'
           'END;'
        );
 
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'BEGIN\n'
           '   DBMS_STATS.GATHER_TABLE_STATS (''SCOTT'', ''TYPETEST2'', NULL, 100);\n'
           'END;'
        );
 
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'BEGIN\n'
           '   DBMS_STATS.GATHER_TABLE_STATS (''SCOTT'', ''GIS'', NULL, 100);\n'
@@ -127,7 +127,7 @@ SELECT oracle_execute(
        );
 
 -- initial data for typetest2
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'INSERT INTO scott.typetest2 (id, ts1, ts2, ts3) VALUES (\n'
           '   1,\n'
@@ -138,7 +138,7 @@ SELECT oracle_execute(
        );
 
 -- a materialized view
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           E'CREATE MATERIALIZED VIEW scott.mattest2 REFRESH COMPLETE AS\n'
           '   SELECT id, ts1, ts2, ts3 FROM scott.typetest2'
@@ -212,12 +212,12 @@ CREATE FOREIGN TABLE typetest2 (
 
 -- will fail with a read-only transaction
 ALTER SERVER oracle OPTIONS (SET isolation_level 'read_only');
-SELECT oracle_close_connections();
+SELECT oracle_rs_fdw_close_connections();
 DELETE FROM typetest1;
 
 -- use the default SERIALIZABLE isolation level from now on
 ALTER SERVER oracle OPTIONS (DROP isolation_level);
-SELECT oracle_close_connections();
+SELECT oracle_rs_fdw_close_connections();
 DELETE FROM typetest1;
 
 INSERT INTO typetest1 (id, c, nc, vc, nvc, lc, lnc, r, u, lb, lr, b, num, fl, db, d, ts, ids, iym) VALUES (
@@ -243,7 +243,7 @@ INSERT INTO typetest1 (id, c, nc, vc, nvc, lc, lnc, r, u, lb, lr, b, num, fl, db
 );
 
 -- change the "boolean" in Oracle to "2"
-SELECT oracle_execute('oracle', 'UPDATE typetest1 SET b = 2 WHERE id = 1');
+SELECT oracle_rs_fdw_execute('oracle', 'UPDATE typetest1 SET b = 2 WHERE id = 1');
 
 INSERT INTO shorty (id, c) VALUES (2, NULL);
 
@@ -369,7 +369,7 @@ SELECT id FROM typetest1 WHERE ctid = '(0, 1)';
  * Test "strip_zeros" column option.
  */
 
-SELECT oracle_execute(
+SELECT oracle_rs_fdw_execute(
           'oracle',
           'INSERT INTO typetest1 (id, vc) VALUES (5, ''has'' || chr(0) || ''zeros'')'
        );
@@ -630,7 +630,7 @@ INSERT INTO typetest2 (id, ts1, ts2, ts3) VALUES (
 );
 SELECT * FROM typetest2 ORDER BY id;
 -- we need to re-establish the connection after changing "timezone"
-SELECT oracle_close_connections();
+SELECT oracle_rs_fdw_close_connections();
 BEGIN;
 SET LOCAL timezone = 'Asia/Kolkata';
 INSERT INTO typetest2 (id, ts1, ts2, ts3) VALUES (
@@ -642,4 +642,4 @@ INSERT INTO typetest2 (id, ts1, ts2, ts3) VALUES (
 SELECT * FROM typetest2 ORDER BY id;
 COMMIT;
 -- we need to re-establish the connection after changing "timezone"
-SELECT oracle_close_connections();
+SELECT oracle_rs_fdw_close_connections();

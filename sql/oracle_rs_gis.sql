@@ -3,7 +3,7 @@
  */
 
 CREATE EXTENSION postgis;
--- reconnect so that oracle_fdw recognizes PostGIS
+-- reconnect so that oracle_rs_fdw recognizes PostGIS
 \c
 SET client_min_messages = WARNING;
 -- Table with a PostGIS geometry

@@ -21,7 +21,7 @@
 /* Oracle header */
 #include <oci.h>
 
-#include "oracle_fdw.h"
+#include "oracle_rs_fdw.h"
 
 /* a copy of the PostgreSQL macro for -Wimplicit-fallthrough level 5 */
 #if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) || (defined(__cplusplus) && __cplusplus >= 201703L)
@@ -443,7 +443,7 @@ oracleSession
 
 		/* set driver name for the Oracle session */
 		if (checkerr(
-			OCIAttrSet(userhp, OCI_HTYPE_SESSION, "oracle_fdw", (ub4)10,
+			OCIAttrSet(userhp, OCI_HTYPE_SESSION, "oracle_rs_fdw", (ub4)10,
 				OCI_ATTR_DRIVER_NAME, errhp),
 			(dvoid *)errhp, OCI_HTYPE_ERROR) != OCI_SUCCESS)
 		{
@@ -531,7 +531,7 @@ oracleSession
 
 	if (connp->xact_level <= 0)
 	{
-		oracleDebug2("oracle_fdw: begin remote transaction");
+		oracleDebug2("oracle_rs_fdw: begin remote transaction");
 
 		/* start a transaction */
 		if (checkerr(
@@ -544,7 +544,7 @@ oracleSession
 			 */
 			if (retry && (err_code == 1012 || err_code == 28 || err_code == 3113 || err_code == 3135))
 			{
-				oracleDebug2("oracle_fdw: session has been terminated, try to reconnect");
+				oracleDebug2("oracle_rs_fdw: session has been terminated, try to reconnect");
 
 				silent = 1;
 				while (srvp->connlist != NULL)
@@ -726,7 +726,7 @@ void oracleEndTransaction(void *arg, int is_commit, int noerror)
 	/* commit or rollback */
 	if (is_commit)
 	{
-		oracleDebug2("oracle_fdw: commit remote transaction");
+		oracleDebug2("oracle_rs_fdw: commit remote transaction");
 
 		if (checkerr(
 			OCITransCommit(connp->svchp, envp->errhp, OCI_DEFAULT),
@@ -739,7 +739,7 @@ void oracleEndTransaction(void *arg, int is_commit, int noerror)
 	}
 	else
 	{
-		oracleDebug2("oracle_fdw: roll back remote transaction");
+		oracleDebug2("oracle_rs_fdw: roll back remote transaction");
 
 		if (checkerr(
 			OCITransRollback(connp->svchp, envp->errhp, OCI_DEFAULT),
@@ -821,7 +821,7 @@ oracleEndSubtransaction(void *arg, int nest_level, int is_commit)
 	if (! found)
 		oracleError(FDW_ERROR, "oracleEndSubtransaction internal error: handle not found in cache");
 
-	snprintf(message, 59, "oracle_fdw: rollback to savepoint s%d", nest_level);
+	snprintf(message, 59, "oracle_rs_fdw: rollback to savepoint s%d", nest_level);
 	oracleDebug2(message);
 
 	snprintf(query, 49, "ROLLBACK TO SAVEPOINT s%d", nest_level);
@@ -1340,7 +1340,7 @@ oracleSetSavepoint(oracleSession *session, int nest_level)
 		if (readonly)
 			continue;
 
-		snprintf(message, 49, "oracle_fdw: set savepoint s%d", session->connp->xact_level);
+		snprintf(message, 49, "oracle_rs_fdw: set savepoint s%d", session->connp->xact_level);
 		oracleDebug2(message);
 
 		snprintf(query, 39, "SAVEPOINT s%d", session->connp->xact_level);

@@ -19,7 +19,7 @@
 #include <stdlib.h>
 #include <errno.h>
 
-#include "oracle_fdw.h"
+#include "oracle_rs_fdw.h"
 
 #define POINTTYPE			   1
 #define LINETYPE			   2
@@ -424,7 +424,7 @@ oracleEWKBToGeom(oracleSession *session, unsigned ewkb_length, char *ewkb_data)
 
 	/* check that we reached the end of input data */
 	if (data - ewkb_data != ewkb_length)
-		oracleError_ii(FDW_ERROR, "oracle_fdw internal error: number of bytes read %u is different from length %u", data - ewkb_data, ewkb_length);
+		oracleError_ii(FDW_ERROR, "oracle_rs_fdw internal error: number of bytes read %u is different from length %u", data - ewkb_data, ewkb_length);
 
 	return geom;
 }
@@ -526,7 +526,7 @@ oracleFillEWKB(oracleSession *session, ora_geometry *geom, unsigned size, char *
 
 	/* check that we have reached the end of the input buffer */
 	if (dest - orig != size)
-		oracleError_ii(FDW_ERROR, "oracle_fdw internal error: number of bytes written %u is different from size %u", dest - orig, size);
+		oracleError_ii(FDW_ERROR, "oracle_rs_fdw internal error: number of bytes written %u is different from size %u", dest - orig, size);
 
 	/* free memory in unpacked geometry */
 	if (geom->num_elems != -1)

@@ -1,0 +1,183 @@
+diff --git a/src/error.rs b/src/error.rs
+index a062135..f144e7c 100644
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -937,3 +937,5 @@ impl Error {
+         &self.0.kind
+     }
+ }
++
++impl std::error::Error for Error {}
+diff --git a/src/lob.rs b/src/lob.rs
+index 157b805..a608458 100644
+--- a/src/lob.rs
++++ b/src/lob.rs
+@@ -132,9 +132,28 @@ impl Lob {
+         }
+     }
+ 
++    // Oracle's amount is in UTF-16 units and can end between a surrogate
++    // pair. Leave the high surrogate for the next read rather than decoding
++    // an incomplete character or skipping a unit.
++    fn trailing_high_surrogate(
++        bytes: &[u8],
++        encoding: LobStringEncoding,
++    ) -> bool {
++        if bytes.len() < 2 || bytes.len() % 2 != 0 {
++            return false;
++        }
++        let pair = [bytes[bytes.len() - 2], bytes[bytes.len() - 1]];
++        let unit = match encoding {
++            LobStringEncoding::Utf16Be => u16::from_be_bytes(pair),
++            LobStringEncoding::Utf16Le => u16::from_le_bytes(pair),
++            LobStringEncoding::Utf8 => return false,
++        };
++        (0xd800..=0xdbff).contains(&unit)
++    }
++
+     /// Converts a driver error into an I/O error for trait implementations.
+     fn io_error(error: Error) -> io::Error {
+-        io::Error::other(error.to_string())
++        io::Error::other(error)
+     }
+ 
+     /// Returns whether this LOB is a BFILE.
+@@ -363,7 +382,7 @@ impl io::Read for Lob {
+         if explicitly_opened {
+             self.open().map_err(Self::io_error)?;
+         }
+-        let bytes =
++        let mut bytes =
+             self.read_at(self.offset, amount).map_err(Self::io_error)?;
+         if explicitly_opened {
+             self.close().map_err(Self::io_error)?;
+@@ -373,6 +392,18 @@ impl io::Read for Lob {
+             // Character LOBs are returned to callers as UTF-8, regardless of
+             // the stored representation used by the locator.
+             let encoding = self.string_encoding();
++            if amount < remaining
++                && Self::trailing_high_surrogate(&bytes, encoding)
++            {
++                if bytes.len() > 2 {
++                    bytes.truncate(bytes.len() - 2);
++                } else {
++                    // A one-unit read may contain only the high surrogate.
++                    bytes = self
++                        .read_at(self.offset, amount + 1)
++                        .map_err(Self::io_error)?;
++                }
++            }
+             let value =
+                 Self::decode_string(&bytes, encoding).map_err(|error| {
+                     io::Error::new(
+@@ -453,3 +484,52 @@ enum LobStringEncoding {
+     /// Little-endian UTF-16 character data.
+     Utf16Le,
+ }
++
++// A bound LOB is represented by its locator, not its contents. The connection
++// and locator must remain alive until statement execution finishes.
++impl crate::write_buffer::ToBuf for Lob {
++    fn to_buf(
++        &self,
++        buf: &mut crate::write_buffer::WriteBuffer,
++        _db_type: &'static DbType,
++        _write_length: bool,
++    ) {
++        buf.write_ub4(self.locator.len().try_into().unwrap());
++        buf.write_bytes_with_length(&self.locator);
++    }
++}
++impl crate::ToDbValue for Lob {
++    fn db_type(&self) -> &'static DbType {
++        self.db_type
++    }
++}
++
++#[cfg(test)]
++mod fdw_lob_tests {
++    use super::*;
++    #[test]
++    fn utf16_read_boundary_preserves_supplementary_character() {
++        for (bytes, encoding) in [
++            (vec![0, 0x61, 0xd8, 0x3d], LobStringEncoding::Utf16Be),
++            (vec![0x61, 0, 0x3d, 0xd8], LobStringEncoding::Utf16Le),
++        ] {
++            assert!(Lob::trailing_high_surrogate(&bytes, encoding));
++            assert_eq!(
++                Lob::decode_string(&bytes[..2], encoding).unwrap(),
++                "a"
++            );
++        }
++        assert!(!Lob::trailing_high_surrogate(
++            &[0xd8, 0x3d, 0xde, 0],
++            LobStringEncoding::Utf16Be
++        ));
++        assert!(!Lob::trailing_high_surrogate(
++            "😀".as_bytes(),
++            LobStringEncoding::Utf8
++        ));
++        assert!(!Lob::trailing_high_surrogate(
++            &[],
++            LobStringEncoding::Utf16Be
++        ));
++    }
++}
+diff --git a/src/response/mod.rs b/src/response/mod.rs
+index 737eff4..735e15d 100644
+--- a/src/response/mod.rs
++++ b/src/response/mod.rs
+@@ -372,15 +372,13 @@ impl Response {
+             let mut values = values.into_iter();
+             for row in self.rows.as_mut().unwrap() {
+                 for column_num in &column_nums {
+-                    if let Some(data) = values.next().unwrap() {
+-                        row.finalize_column(
+-                            *column_num,
+-                            client,
+-                            client_ref,
+-                            data,
+-                            &metadata[*column_num],
+-                        )?;
+-                    }
++                    row.finalize_column(
++                        *column_num,
++                        client,
++                        client_ref,
++                        &mut values,
++                        &metadata[*column_num],
++                    )?;
+                 }
+             }
+         }
+diff --git a/src/row.rs b/src/row.rs
+index 56d460a..67654be 100644
+--- a/src/row.rs
++++ b/src/row.rs
+@@ -87,11 +87,23 @@ impl DbRow {
+         index: usize,
+         client: &Client,
+         client_ref: &ClientRef,
+-        value: PendingDbValue,
++        values: &mut impl Iterator<Item = Option<PendingDbValue>>,
+         metadata: &Metadata,
+     ) -> Result<(), Error> {
+-        self.column_values[index] =
+-            Some(value.try_into_db_value(client, client_ref, metadata)?);
++        // RETURNING stores one array per OUT bind. Preserve that array and
++        // finalize each locator in it before ExecResult transposes the rows.
++        if let Some(DbValue::Array(array)) = &mut self.column_values[index] {
++            for i in 0..array.column_values.len() {
++                array.finalize_column(
++                    i, client, client_ref, values, metadata,
++                )?;
++            }
++        } else if let Some(value) =
++            values.next().ok_or_else(Error::unexpected_result)?
++        {
++            self.column_values[index] =
++                Some(value.try_into_db_value(client, client_ref, metadata)?);
++        }
+         Ok(())
+     }
+ 

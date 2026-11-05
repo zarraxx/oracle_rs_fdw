@@ -36,3 +36,11 @@ msvc/*.suo
 msvc/*.vcxproj.filters
 msvc/Win32
 msvc/x64
+
+# Local development artifacts
+/build/
+/target/
+/test-results/
+/sdk/target/
+.codebase-memory/
+__pycache__/

@@ -1,9 +1,9 @@
 /*-------------------------------------------------------------------------
  *
- * oracle_fdw.h
+ * oracle_rs_fdw.h
  * 		This header file contains all definitions that are shared by
- * 		oracle_fdw.c and oracle_utils.c.
- * 		It is necessary to split oracle_fdw into two source files because
+ * 		oracle_rs_fdw.c and the selected oracle_oci_utils.c / oracle_rust_utils.c.
+ * 		It is necessary to split oracle_rs_fdw into two source files because
  * 		PostgreSQL and Oracle headers cannot be #included at the same time.
  *
  *-------------------------------------------------------------------------
@@ -15,8 +15,12 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-/* oracle_fdw version */
-#define ORACLE_FDW_VERSION "2.9.0"
+/* oracle_rs_fdw version */
+#ifdef ORACLE_RS_BACKEND_RUST
+#define ORACLE_RS_FDW_VERSION "0.1.0-dev (upstream 2.9.0; backend=rust; M4)"
+#else
+#define ORACLE_RS_FDW_VERSION "0.1.0-dev (upstream 2.9.0; backend=oci)"
+#endif
 
 /* definitions that need OCI */
 #ifdef OCI_ORACLE
@@ -57,7 +61,7 @@ struct envEntry
 /*
  * Represents one Oracle connection, points to cached entries.
  * This is necessary to be able to pass them back to
- * oracle_fdw.c without having to #include oci.h there.
+ * oracle_rs_fdw.c without having to #include oci.h there.
  */
 struct oracleSession
 {
@@ -204,7 +208,7 @@ typedef enum
 } oraIsoLevel;
 
 /*
- * functions defined in oracle_utils.c
+ * functions defined by the selected OCI or Rust utility implementation
  */
 extern oracleSession *oracleGetSession(const char *connectstring, oraIsoLevel isolation_level, char *user, char *password, const char *nls_lang, const char *timezone, int have_nchar, const char *tablename, int curlevel);
 extern void oracleCloseStatement(oracleSession *session);
@@ -227,7 +231,7 @@ extern void *oracleGetGeometryType(oracleSession *session);
 extern int oracleGetImportColumn(oracleSession *session, char *dblink, char *schema, char *limit_to, char **tabname, char **colname, oraType *type, int *charlen, int *typeprec, int *typescale, int *nullable, int *key, int skip_tables, int skip_views, int skip_matviews);
 
 /*
- * functions defined in oracle_fdw.c
+ * functions defined in oracle_rs_fdw.c
  */
 extern char *oracleGetShareFileName(const char *relativename);
 extern void oracleRegisterCallback(void *arg);
