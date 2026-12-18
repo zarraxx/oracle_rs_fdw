@@ -38,12 +38,14 @@ SELECT oracle_rs_fdw_diag();
 ```bash
 git clone --branch rust https://github.com/zarraxx/oracle_rs_fdw.git
 git clone https://github.com/oracle/rust-oracledb.git
-git -C rust-oracledb checkout e258557c38f52467f3f59d727c22390ed80144ec
+git -C rust-oracledb checkout fca611c868ecf537ea686143fcea6242179830a0
 cd oracle_rs_fdw
 bash dev/prepare-driver.sh
 cargo fetch --locked --manifest-path sdk/Cargo.toml
 PG_CONFIG="$(command -v pg_config)" bash dev/build-rust.sh -j2
 ```
+
+驱动基于官方 **26.0.0-beta.7**，仅应用 [必要补丁](dev/patches/rust-oracledb-beta7.patch)；采用的上游实现、保留原因和升级验证见 [beta.7 升级记录](docs/UPSTREAM_BETA7.md)。
 
 开发库产物为 `build/rust/oracle_rs_fdw.so`。构建默认使用 Cargo offline/locked，因此首次构建前需要上面的 fetch。安装 Rust 后端可执行 `PG_CONFIG="$(command -v pg_config)" bash dev/build-rust.sh install`。默认直接运行 make 仍选择 OCI 后端。
 

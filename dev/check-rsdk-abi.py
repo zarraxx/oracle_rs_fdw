@@ -43,7 +43,7 @@ def main():
         'assert(info.abi_version == 1 && info.struct_size == sizeof(info));',
         'assert(info.pointer_bits == 64 && info.capabilities == 127);',
         'assert(info.byte_order == RSDK_BYTE_ORDER_LE || info.byte_order == RSDK_BYTE_ORDER_BE);',
-        'assert(strcmp((const char *)info.sdk_version, "0.4.0-cancel") == 0);',
+        'assert(strcmp((const char *)info.sdk_version, "0.5.0-beta7") == 0);',
         'assert(info.driver_revision[0] != 0);', 'return 0; }'])
     rust.append('}')
     with tempfile.TemporaryDirectory(prefix="rsdk-abi-") as tmp:

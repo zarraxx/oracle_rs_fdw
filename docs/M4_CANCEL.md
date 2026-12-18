@@ -1,5 +1,7 @@
 # M4：主动取消与协议恢复
 
+> 历史阶段记录。当前驱动为官方 beta.7，补丁与验证以 [升级记录](UPSTREAM_BETA7.md) 为准。
+
 日期：2026-11-05。`BACKEND=rust` 现支持 PG `statement_timeout`、`pg_cancel_backend` / SIGINT、`pg_terminate_backend` / SIGTERM，以及私有 SDK 的取消回调和绝对 deadline。保留 `oracleCancel(void)` 内部 C ABI，不使用 pgrx。SDK ABI 仍为 v1，版本 `0.4.0-cancel`，capabilities 为 `0x7f`。
 
 ## 调用和信号边界
@@ -64,4 +66,4 @@ RUST_LOAD_FIRST=1 RESULT_DIR="$PWD/test-results/m4-reverse" python3 dev/test-rus
 - 当前环境的 `DBMS_SESSION.SLEEP` 不及时处理 break，官方 Python thin 驱动也复现。Rust 在约“取消触发时间 + 2 秒恢复预算”后弃连接返回；不能保证远端不可中断过程在此刻结束。普通 CPU 长 SQL 的正常取消已用真实 ORA-01013、同 SID 后续查询验证。
 - 尚未逐项做真实 LOB 流中途取消、锁等待取消、TCPS 和 COMMIT 响应丢失故障注入；LOB 使用相同传输检查点，已有 LOB 大值回归通过。上述测试仍需补充，不能从共享代码推断全部场景均已验收。
 
-驱动固定基础 revision 为 `e258557c38f52467f3f59d727c22390ed80144ec`。`dev/patches/rust-oracledb-m4.patch` 是包含 M3 类型修复的累计补丁，`dev/prepare-driver.sh` 校验 revision，并只接受干净基础代码或已经完整应用的补丁；遇到其他本地改动冲突直接报错，不覆盖。M3 补丁保留供历史审查。
+驱动固定基础 revision 为 `e258557c38f52467f3f59d727c22390ed80144ec`。`dev/patches/rust-oracledb-m4.patch` 是包含 M3 类型修复的累计补丁，`dev/prepare-driver.sh` 校验 revision，并只接受干净基础代码或已经完整应用的补丁；遇到其他本地改动冲突直接报错，不覆盖。这些历史补丁保留在 Git 历史中；当前构建只使用 beta.7 必要补丁。

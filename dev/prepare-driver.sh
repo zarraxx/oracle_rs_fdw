@@ -3,8 +3,8 @@
 set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 driver_root="$(dirname "$project_root")/rust-oracledb"
-patch_file="$project_root/dev/patches/rust-oracledb-m4.patch"
-expected=e258557c38f52467f3f59d727c22390ed80144ec
+patch_file="$project_root/dev/patches/rust-oracledb-beta7.patch"
+expected=fca611c868ecf537ea686143fcea6242179830a0
 actual=$(git -C "$driver_root" rev-parse HEAD)
 if [[ "$actual" != "$expected" ]]; then
     printf 'Driver revision mismatch: expected %s, found %s. Review %s before upgrading.\n' "$expected" "$actual" "$patch_file" >&2

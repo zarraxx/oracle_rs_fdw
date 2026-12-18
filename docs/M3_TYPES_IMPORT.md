@@ -1,5 +1,7 @@
 # M3：非 GIS 类型与 IMPORT FOREIGN SCHEMA
 
+> 历史阶段记录。当前驱动为官方 beta.7，补丁与验证以 [升级记录](UPSTREAM_BETA7.md) 为准。
+
 日期：2026-11-05。本阶段在原有标量类型、事务和 DML 基础上，补齐 **oracle_fdw 2.9 支持的非 GIS 类型**以及 `IMPORT FOREIGN SCHEMA`。保留原 `oracle_utils` 内部 C ABI，不使用 pgrx。构建产物为 `build/rust/oracle_rs_fdw.so`；默认构建仍为 OCI。
 
 ## 类型与操作
@@ -40,7 +42,7 @@ SDK ABI version 仍为 1，11 个结构布局未改变。新增元数据类型�
 
 ## 驱动补丁与构建
 
-驱动仍基于 `rust-oracledb` 的 `e258557c38f52467f3f59d727c22390ed80144ec`，需要 [dev/patches/rust-oracledb-m3.patch](../dev/patches/rust-oracledb-m3.patch)。补丁包含：
+驱动仍基于 `rust-oracledb` 的 `e258557c38f52467f3f59d727c22390ed80144ec`，需要 [dev/patches/rust-oracledb-m3.patch](https://github.com/zarraxx/oracle_rs_fdw/blob/e6fa49938c9b2d6b3aecdc2c6abcb6665b557bee/dev/patches/rust-oracledb-m3.patch)。补丁包含：
 
 1. LOB 的 ToDbValue/定位器绑定编码。
 2. RETURNING 中延迟 LOB 值在数组内部还原，避免覆盖 OUT 数组并引发 transpose panic。

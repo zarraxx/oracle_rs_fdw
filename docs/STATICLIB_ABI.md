@@ -2,7 +2,7 @@
 
 日期：2026-11-05。目标：私有微型 SDK，保留 oracle_utils 调用方 ABI；不使用 pgrx，不复刻 OCI。
 
-**规范入口是 [include/rsdk.h](../include/rsdk.h)。** 当前范围见 [M3 实现记录](M3_TYPES_IMPORT.md)：真实 thin 连接、非 GIS 类型、LOB 流、IMPORT、DML/RETURNING、事务和保存点均已实现；主动取消见 [M4 记录](M4_CANCEL.md)，capabilities=0x7f，driver_revision 标记固定基础 revision 与 fdw-m4 累计补丁。布局仍为 ABI v1。默认构建仍为 OCI，可用 BACKEND=rust 构建并以绝对路径测试，尚未替换已安装 OCI 版本。历史 M1 行为仅供实现过程追溯。
+**规范入口是 [include/rsdk.h](../include/rsdk.h)。** 当前范围见 [M3 实现记录](M3_TYPES_IMPORT.md)：真实 thin 连接、非 GIS 类型、LOB 流、IMPORT、DML/RETURNING、事务和保存点均已实现；主动取消见 [M4 记录](M4_CANCEL.md)，capabilities=0x7f，driver_revision 标记 beta.7 基础 revision 与必要 FDW 补丁（SDK 0.5.0-beta7）。布局仍为 ABI v1。默认构建仍为 OCI，可用 BACKEND=rust 构建并以绝对路径测试，尚未替换已安装 OCI 版本。驱动升级与补丁清单见 [beta.7 记录](UPSTREAM_BETA7.md)。历史 M1 行为仅供实现过程追溯。
 
 
 ## 1. Linux 跨架构策略

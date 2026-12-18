@@ -73,15 +73,16 @@ unsafe fn operation(op: *const RsdkOperation) -> Result<Operation, Error> {
                 .ok_or_else(|| argument("deadline overflow"))?,
         )
     };
-    let guard = unsafe {
-        oracledb::interrupt::InterruptGuard::new(
-            op.check_cancel,
-            op.cancel_context,
-            deadline,
-            std::time::Duration::from_millis(op.poll_interval_ms.into()),
-            std::time::Duration::from_millis(op.recovery_timeout_ms.into()),
-        )
-    };
+    let callback = op.check_cancel.map(|check| {
+        let context = op.cancel_context;
+        Box::new(move || unsafe { check(context) }) as oracledb::interrupt::CancelCheck
+    });
+    let guard = oracledb::interrupt::InterruptGuard::new(
+        callback,
+        deadline,
+        std::time::Duration::from_millis(op.poll_interval_ms.into()),
+        std::time::Duration::from_millis(op.recovery_timeout_ms.into()),
+    );
     let control = Operation {
         id: op.operation_id,
         guard,

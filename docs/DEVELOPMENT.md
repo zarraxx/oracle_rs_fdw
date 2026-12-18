@@ -1,6 +1,6 @@
 # oracle_rs_fdw 开发设计
 
-日期：2026-11-05。状态：**M0 共存基线、M1 ABI 基础、M3 非 GIS 类型、schema 导入和 M4 TCP 主动取消已实现并验证。** 当前支持范围及验证方法见 [M3 实现记录](M3_TYPES_IMPORT.md) 和 [M4 取消记录](M4_CANCEL.md)。
+日期：2026-11-05。状态：**M0 共存基线、M1 ABI 基础、M3 非 GIS 类型、schema 导入和 M4 TCP 主动取消已实现并验证。** 驱动已迁移到官方 beta.7 并缩减补丁，见 [升级记录](UPSTREAM_BETA7.md)。当前支持范围及验证方法见 [M3 实现记录](M3_TYPES_IMPORT.md) 和 [M4 取消记录](M4_CANCEL.md)。
 
 ## 1. 已确定的方向
 
@@ -18,7 +18,7 @@ Rust 首阶段排除 GIS。M0 为确认 fork 未改变行为，仍保留上游 O
 | --- | --- | --- |
 | oracle_fdw 上游 | tag `ORACLE_FDW_2_9_0`，commit `3ea9a4522c445c15c741d4f2bc89bccde740d283` | 当前 Git 历史基点，remote `upstream` 指向 laurenz/oracle_fdw |
 | 本项目 | 工作分支 `rust`；SQL extension 0.1.0，代码 0.1.0-dev | GitHub fork `zarraxx/oracle_rs_fdw`；许可证和上游版权保留 |
-| rust-oracledb | `e258557c38f52467f3f59d727c22390ed80144ec`，26.0.0-beta.6 | M1 起使用独立驱动维护副本，以固定 revision + 可审查补丁引入，不追踪浮动 main |
+| rust-oracledb | `fca611c868ecf537ea686143fcea6242179830a0`，官方 tag v26.0.0-beta.7 | M1 起使用独立驱动维护副本，以固定 revision + 可审查补丁引入，不追踪浮动 main |
 | Oracle OCI 基线 | Instant Client Basic + SDK 23.26.4 | 仅 M0 和后续对照构建需要；Rust 产物最终移除此依赖 |
 
 不沿用上游 SQL extension 1.0→1.1→1.2 的升级身份。本项目首次安装为 0.1.0，只安装自己的 control、SQL、共享库文件。原 `oracle_fdw` 到 `oracle_rs_fdw` 是两套扩展的对象迁移，不设计成 `ALTER EXTENSION oracle_fdw UPDATE`。

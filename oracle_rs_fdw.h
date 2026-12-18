@@ -17,7 +17,7 @@
 
 /* oracle_rs_fdw version */
 #ifdef ORACLE_RS_BACKEND_RUST
-#define ORACLE_RS_FDW_VERSION "0.1.0-dev (upstream 2.9.0; backend=rust; M4)"
+#define ORACLE_RS_FDW_VERSION "0.1.0-dev (upstream 2.9.0; backend=rust; beta.7)"
 #else
 #define ORACLE_RS_FDW_VERSION "0.1.0-dev (upstream 2.9.0; backend=oci)"
 #endif

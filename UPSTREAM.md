@@ -26,9 +26,10 @@ and active cancellation/recovery. Development tests and design records are in
 The original OCI implementation is retained as oracle_oci_utils.c.
 
 The Rust backend uses [Oracle's rust-oracledb](https://github.com/oracle/rust-oracledb)
-at `e258557c38f52467f3f59d727c22390ed80144ec`, with the changes distributed as
-[dev/patches/rust-oracledb-m4.patch](dev/patches/rust-oracledb-m4.patch).
-The cumulative patch includes the earlier M3 fixes. The driver's original
+at tag `v26.0.0-beta.7` (`fca611c868ecf537ea686143fcea6242179830a0`), with the changes distributed as
+[dev/patches/rust-oracledb-beta7.patch](dev/patches/rust-oracledb-beta7.patch).
+The remaining patch is reviewed against beta.7; upstream fixes are not duplicated.
+See [the migration record](docs/UPSTREAM_BETA7.md) for its retained scope. The driver's original
 copyright and dual UPL-1.0 / Apache-2.0 license apply to driver-derived code;
 copies of its [license](dev/patches/rust-oracledb-LICENSE.txt) and
 [notice](dev/patches/rust-oracledb-NOTICE.txt) are included alongside the patches.

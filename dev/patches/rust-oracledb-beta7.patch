@@ -1,102 +1,100 @@
 diff --git a/src/client/mod.rs b/src/client/mod.rs
-index 01ec838..c1530ac 100644
+index 58b52b9..e3d60a5 100644
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
-@@ -79,6 +79,7 @@ const TTC_END_USER_SECURITY_CONTEXT_KEY: &str = "ORCL_XS_AUTHZ_CONTEXT";
+@@ -90,6 +90,7 @@ const BUF_MAX_CAPACITY: usize = 64 * 1024;
  
  pub struct Client {
      transport: Transport,
 +    authenticated: bool,
      caps: capabilities::Capabilities,
      config: Config,
-     combo_key: Option<Vec<u8>>,
-@@ -113,10 +114,29 @@ impl Client {
-         &mut self,
+     read_buf: Vec<u8>,
+@@ -132,9 +133,26 @@ impl Client {
          message: &mut impl Message,
+         row_sink: &mut impl RowSink,
      ) -> Result<Response, Error> {
 +        crate::interrupt::check()?;
 +        crate::interrupt::begin_request();
          message.pre_process(self);
 -        self.send_message(message)?;
+-        self.receive_response(message, row_sink)
 +        if let Err(error) = self.send_message(message) {
-+            // A partially written request cannot be followed by a marker: its
-+            // bytes could be interpreted as the remainder of the request.
 +            self.abort();
 +            crate::interrupt::fail_recovery();
 +            return Err(error);
 +        }
-         let mut response = Response::new();
--        if let Err(e) = self.receive_response(message, &mut response) {
-+        let result = self.receive_response(message, &mut response);
-+        let complete = result
++        let result = self.receive_response(message, row_sink);
++        if result
 +            .as_ref()
 +            .err()
-+            .is_none_or(|e| matches!(e.kind(), crate::ErrorKind::DbError(_)));
-+        if complete {
++            .is_none_or(|e| matches!(e.kind(), crate::ErrorKind::DbError(_)))
++        {
 +            crate::interrupt::end_request(true);
 +        } else if crate::interrupt::reason() != 0 {
 +            self.abort();
 +            crate::interrupt::fail_recovery();
 +        }
-+        if let Err(e) = result {
-             response.cleanup_pending_values(self);
-             Err(e)
-         } else {
-@@ -174,6 +194,22 @@ impl Client {
-                     _ => return Ok((packet, true)),
++        result
+     }
+ 
+     /// Process a control packet received from the database.
+@@ -217,6 +235,20 @@ impl Client {
+                     }
                  },
                  Err(err) => {
 +                    if crate::interrupt::reason() != 0 {
 +                        if self.authenticated
 +                            && crate::interrupt::start_recovery()
 +                        {
-+                            let recovered = self.interrupt_and_reset();
-+                            match recovered {
-+                                Ok(packet) => return Ok((packet, false)),
-+                                Err(_) => {
++                            return self
++                                .interrupt_and_reset(buf, resp)
++                                .map_err(|_| {
 +                                    crate::interrupt::fail_recovery();
-+                                    return Err(self.unrecoverable_error());
-+                                }
-+                            }
++                                    self.unrecoverable_error()
++                                });
 +                        }
 +                        crate::interrupt::fail_recovery();
 +                        return Err(self.unrecoverable_error());
 +                    }
-                     if err.is_call_timeout_exceeded() {
-                         let packet = self.recover_from_error(err)?;
-                         return Ok((packet, false));
-@@ -243,6 +279,19 @@ impl Client {
+                     return if err.is_call_timeout_exceeded() {
+                         self.recover_from_error(err, buf, resp)
+                     } else {
+@@ -307,6 +339,22 @@ impl Client {
              .and_then(|_| Err(err))
      }
  
-+    /// Interrupt a fully sent request, then wait for the server's break marker.
-+    /// A response that raced cancellation must be drained before RESET; leaving
-+    /// it on the wire would corrupt the next round trip.
-+    fn interrupt_and_reset(&mut self) -> Result<Packet, Error> {
++    // Wait for the server marker before RESET, draining a raced response.
++    fn interrupt_and_reset(
++        &mut self,
++        buf: &mut Vec<u8>,
++        resp: &mut Response,
++    ) -> Result<(), Error> {
 +        self.send_marker(constants::MARKER_TYPE_INTERRUPT)?;
 +        loop {
 +            let packet = self.transport.receive_packet()?;
-+            if packet.packet_type == constants::PACKET_TYPE_MARKER {
-+                return self.reset(packet.has_reset_marker());
++            if packet.packet_type() == constants::PACKET_TYPE_MARKER {
++                let reset = packet.has_reset_marker();
++                return self.reset(reset, buf, resp);
 +            }
 +        }
 +    }
 +
-     /// Resets the transport after an error has taken place. All packets
-     /// received prior to a reset marker packet being received are discarded.
-     /// The packet received after the reset has completed is returned to the
-@@ -255,7 +304,9 @@ impl Client {
+     /// Recycle the buffer used for the last request or response. The buffer is
+     /// cleared and, if the buffer exceeds the maximum capacity, is simply
+     /// dropped and a new one created with the baseline capacity instead.
+@@ -339,7 +387,9 @@ impl Client {
              let packet = self.transport.receive_packet()?;
              if packet.has_reset_marker() {
                  reset_received = true;
 -            } else if reset_received {
 +            } else if reset_received
-+                && packet.packet_type != constants::PACKET_TYPE_MARKER
++                && packet.packet_type() != constants::PACKET_TYPE_MARKER
 +            {
-                 return Ok(packet);
-             }
-         }
-@@ -300,7 +351,7 @@ impl Client {
+                 buf.extend_from_slice(packet.data());
+                 resp.add_packet(&packet);
+                 break;
+@@ -416,7 +466,7 @@ impl Client {
      /// is no longer deemed usable. The connection is closed and an error is
      /// returned.
      fn unrecoverable_error(&mut self) -> Error {
@@ -105,49 +103,50 @@ index 01ec838..c1530ac 100644
          Error::unable_to_recover()
      }
  
-@@ -599,8 +650,15 @@ impl Client {
-         self.security_context = None;
+@@ -753,8 +803,16 @@ impl Client {
+         self.send_full_security_context = true;
      }
  
 +    pub(crate) fn abort(&mut self) {
 +        self.transport.abort();
 +        self.authenticated = false;
 +    }
++
      /// Closes the connection to the database.
      pub(crate) fn close(&mut self) -> Result<(), Error> {
 +        if !self.transport.is_connected() {
 +            return Ok(());
 +        }
-         self.dbobject_type_cache.clear();
+         self.db_object_type_cache.clear();
          self.end_request()?;
-         self.process_message(&mut LogoffMessage::new())?;
-@@ -632,9 +690,12 @@ impl Client {
+         if !self.drcp_enabled {
+@@ -788,9 +846,12 @@ impl Client {
          let mut result = Err(Error::unexpected_result());
          let options = self.config.get_options()?;
          for option in options.iter() {
 +            crate::interrupt::check()?;
              match option.connect(self) {
                  Ok(_) => {
--                    return self.connect_phase_two();
-+                    let info = self.connect_phase_two()?;
+-                    return self.connect_phase_two(option.description());
++                    let info = self.connect_phase_two(option.description())?;
 +                    self.authenticated = true;
 +                    return Ok(info);
                  }
                  Err(err) => {
                      result = Err(err);
-@@ -909,6 +970,7 @@ impl Client {
+@@ -1191,6 +1252,7 @@ impl Client {
          let cache_size = config.stmtcachesize();
          Self {
              transport: Transport::new(),
 +            authenticated: false,
              caps: Capabilities::new(),
              config,
-             combo_key: None,
+             read_buf: Vec::with_capacity(BUF_BASE_CAPACITY),
 diff --git a/src/connection/conn_impl.rs b/src/connection/conn_impl.rs
-index d21b1e0..2e34539 100644
+index a94b7ef..684524c 100644
 --- a/src/connection/conn_impl.rs
 +++ b/src/connection/conn_impl.rs
-@@ -79,6 +79,10 @@ impl ConnImpl {
+@@ -80,6 +80,10 @@ impl ConnImpl {
          Ok(())
      }
  
@@ -159,7 +158,7 @@ index d21b1e0..2e34539 100644
      /// connection is dropped.
      pub(crate) fn close(&mut self) -> Result<(), Error> {
 diff --git a/src/connection/mod.rs b/src/connection/mod.rs
-index 46c9f67..2e8d8bd 100644
+index 03534a0..7b61e69 100644
 --- a/src/connection/mod.rs
 +++ b/src/connection/mod.rs
 @@ -71,6 +71,10 @@ impl Connection {
@@ -173,38 +172,24 @@ index 46c9f67..2e8d8bd 100644
      /// Closes the connection and makes it unsable now instead of when the
      /// connection is dropped.
      pub fn close(&mut self) -> Result<(), Error> {
-diff --git a/src/error.rs b/src/error.rs
-index a062135..f144e7c 100644
---- a/src/error.rs
-+++ b/src/error.rs
-@@ -937,3 +937,5 @@ impl Error {
-         &self.0.kind
-     }
- }
-+
-+impl std::error::Error for Error {}
 diff --git a/src/lib.rs b/src/lib.rs
-index 699410b..63c7d1d 100644
+index f24a10e..fcc9815 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -30,7 +30,11 @@
- 
- #![crate_type = "lib"]
+@@ -32,6 +32,8 @@
  #![crate_name = "oracledb"]
--#![forbid(unsafe_code)]
-+#![deny(unsafe_code)]
-+
-+// Only the scoped host callback / readiness adapter needs audited unsafe code.
-+#[allow(unsafe_code)]
-+pub mod interrupt;
+ #![forbid(unsafe_code)]
  
- #[cfg(feature = "arrow")]
- mod arrow;
++pub mod interrupt;
++
+ // deliberately restrict compilation to 64-bit architectures so that usize and
+ // u64 can be freely interchanged without the need for conversion
+ #[cfg(not(target_pointer_width = "64"))]
 diff --git a/src/lob.rs b/src/lob.rs
-index 157b805..a3e439f 100644
+index 0c26a16..4dd88b0 100644
 --- a/src/lob.rs
 +++ b/src/lob.rs
-@@ -132,9 +132,28 @@ impl Lob {
+@@ -128,6 +128,25 @@ impl Lob {
          }
      }
  
@@ -229,12 +214,8 @@ index 157b805..a3e439f 100644
 +
      /// Converts a driver error into an I/O error for trait implementations.
      fn io_error(error: Error) -> io::Error {
--        io::Error::other(error.to_string())
-+        io::Error::other(error)
-     }
- 
-     /// Returns whether this LOB is a BFILE.
-@@ -363,7 +382,7 @@ impl io::Read for Lob {
+         io::Error::other(error)
+@@ -368,7 +387,7 @@ impl io::Read for Lob {
          if explicitly_opened {
              self.open().map_err(Self::io_error)?;
          }
@@ -243,7 +224,7 @@ index 157b805..a3e439f 100644
              self.read_at(self.offset, amount).map_err(Self::io_error)?;
          if explicitly_opened {
              self.close().map_err(Self::io_error)?;
-@@ -373,6 +392,18 @@ impl io::Read for Lob {
+@@ -378,6 +397,18 @@ impl io::Read for Lob {
              // Character LOBs are returned to callers as UTF-8, regardless of
              // the stored representation used by the locator.
              let encoding = self.string_encoding();
@@ -261,8 +242,8 @@ index 157b805..a3e439f 100644
 +            }
              let value =
                  Self::decode_string(&bytes, encoding).map_err(|error| {
-                     io::Error::new(
-@@ -453,3 +484,52 @@ enum LobStringEncoding {
+                     io::Error::new(io::ErrorKind::InvalidData, error)
+@@ -492,3 +523,56 @@ enum LobStringEncoding {
      /// Little-endian UTF-16 character data.
      Utf16Le,
  }
@@ -275,12 +256,16 @@ index 157b805..a3e439f 100644
 +        buf: &mut crate::write_buffer::WriteBuffer,
 +        _db_type: &'static DbType,
 +        _write_length: bool,
-+    ) {
++    ) -> Result<(), Error> {
 +        buf.write_ub4(self.locator.len().try_into().unwrap());
 +        buf.write_bytes_with_length(&self.locator);
++        Ok(())
 +    }
 +}
 +impl crate::ToDbValue for Lob {
++    fn into_db_value(self) -> Option<crate::db_value::DbValue> {
++        Some(crate::db_value::DbValue::Lob(self))
++    }
 +    fn db_type(&self) -> &'static DbType {
 +        self.db_type
 +    }
@@ -315,107 +300,137 @@ index 157b805..a3e439f 100644
 +        ));
 +    }
 +}
-diff --git a/src/response/mod.rs b/src/response/mod.rs
-index 737eff4..735e15d 100644
---- a/src/response/mod.rs
-+++ b/src/response/mod.rs
-@@ -372,15 +372,13 @@ impl Response {
-             let mut values = values.into_iter();
-             for row in self.rows.as_mut().unwrap() {
-                 for column_num in &column_nums {
--                    if let Some(data) = values.next().unwrap() {
--                        row.finalize_column(
--                            *column_num,
--                            client,
--                            client_ref,
--                            data,
--                            &metadata[*column_num],
--                        )?;
--                    }
-+                    row.finalize_column(
-+                        *column_num,
-+                        client,
-+                        client_ref,
-+                        &mut values,
-+                        &metadata[*column_num],
-+                    )?;
-                 }
-             }
-         }
 diff --git a/src/row.rs b/src/row.rs
-index 56d460a..67654be 100644
+index 3540ce3..0d03ba1 100644
 --- a/src/row.rs
 +++ b/src/row.rs
-@@ -87,11 +87,23 @@ impl DbRow {
+@@ -87,11 +87,19 @@ impl DbRow {
+         &mut self,
          index: usize,
-         client: &Client,
          client_ref: &ClientRef,
 -        value: PendingDbValue,
 +        values: &mut impl Iterator<Item = Option<PendingDbValue>>,
          metadata: &Metadata,
      ) -> Result<(), Error> {
 -        self.column_values[index] =
--            Some(value.try_into_db_value(client, client_ref, metadata)?);
-+        // RETURNING stores one array per OUT bind. Preserve that array and
-+        // finalize each locator in it before ExecResult transposes the rows.
+-            Some(value.try_into_db_value(client_ref, metadata)?);
 +        if let Some(DbValue::Array(array)) = &mut self.column_values[index] {
 +            for i in 0..array.column_values.len() {
-+                array.finalize_column(
-+                    i, client, client_ref, values, metadata,
-+                )?;
++                array.finalize_column(i, client_ref, values, metadata)?;
 +            }
 +        } else if let Some(value) =
 +            values.next().ok_or_else(Error::unexpected_result)?
 +        {
 +            self.column_values[index] =
-+                Some(value.try_into_db_value(client, client_ref, metadata)?);
++                Some(value.try_into_db_value(client_ref, metadata)?);
 +        }
          Ok(())
      }
  
+diff --git a/src/row_sink.rs b/src/row_sink.rs
+index e56400f..f52b81c 100644
+--- a/src/row_sink.rs
++++ b/src/row_sink.rs
+@@ -187,6 +187,30 @@ pub(crate) struct DefaultRowSink {
+ }
+ 
+ impl DefaultRowSink {
++    // RETURNING carries arrays, including arrays of delayed LOB locators.
++    // Preserve array shape while deferring locator construction until unlocked.
++    fn stage_pending(
++        pending: &mut Vec<Option<PendingDbValue>>,
++        value: WireValue<'_>,
++    ) -> Option<DbValue> {
++        match value {
++            WireValue::Array(values) => Some(DbValue::Array(DbRow::new(
++                values
++                    .into_vec()
++                    .into_iter()
++                    .map(|v| Self::stage_pending(pending, v))
++                    .collect(),
++            ))),
++            other => {
++                pending.push(match other {
++                    WireValue::Pending(v) => Some(*v),
++                    _ => None,
++                });
++                None
++            }
++        }
++    }
++
+     /// Returns the metadata for the columns being fetched.
+     pub(crate) fn get_metadata(&self) -> &[Metadata] {
+         self.core.get_metadata()
+@@ -224,11 +248,11 @@ impl DefaultRowSink {
+             let mut pending_values = self.pending_values.drain(..);
+             for row in self.rows.iter_mut() {
+                 for (column_index, column_metadata) in &pending_columns {
+-                    if let Some(Some(value)) = pending_values.next() {
++                    {
+                         row.finalize_column(
+                             *column_index,
+                             client_ref,
+-                            value,
++                            &mut pending_values,
+                             column_metadata,
+                         )?;
+                     }
+@@ -273,12 +297,10 @@ impl RowSink for DefaultRowSink {
+             data.drain(..).zip(all_metadata.iter()).enumerate()
+         {
+             if metadata.requires_pending_processing() {
+-                if let WireValue::Pending(pending) = column_data {
+-                    self.pending_values.push(Some(*pending));
+-                } else {
+-                    self.pending_values.push(None);
+-                }
+-                row.push(None);
++                row.push(Self::stage_pending(
++                    &mut self.pending_values,
++                    column_data,
++                ));
+             } else if column_data.is_null() {
+                 row.push(None)
+             } else if column_data.is_duplicated() {
 diff --git a/src/transport.rs b/src/transport.rs
-index a69a0a5..2ba7002 100644
+index 4476a1f..4ac186b 100644
 --- a/src/transport.rs
 +++ b/src/transport.rs
-@@ -64,13 +64,54 @@ enum LowLevelTransport {
+@@ -68,6 +68,56 @@ enum LowLevelTransport {
  }
  
  impl LowLevelTransport {
--    /// Flushes all data to the low level transport.
--    fn flush(&mut self) -> Result<(), Error> {
 +    fn socket(&self) -> &TcpStream {
-         match self {
--            Self::Tcp(s) => Ok(s.flush()?),
--            Self::Tls(s) => Ok(s.flush()?),
++        match self {
 +            Self::Tcp(s) => s,
 +            Self::Tls(s) => &s.sock,
-         }
-     }
-+    // Local abort must never flush TLS or send protocol messages.
++        }
++    }
 +    fn abort(&mut self) {
 +        let _ = self.socket().shutdown(std::net::Shutdown::Both);
 +    }
 +
-+    /// Flush TLS's pending ciphertext through the same bounded checkpoints.
-+    fn flush(&mut self) -> Result<(), Error> {
++    fn poll_io<T>(
++        &mut self,
++        mut io: impl FnMut(&mut Self) -> std::io::Result<T>,
++        read: bool,
++    ) -> std::io::Result<T> {
 +        if !crate::interrupt::enabled() {
-+            return match self {
-+                Self::Tcp(s) => Ok(s.flush()?),
-+                Self::Tls(s) => Ok(s.flush()?),
-+            };
++            return io(self);
 +        }
 +        let original_read = self.socket().read_timeout()?;
 +        let original_write = self.socket().write_timeout()?;
++        let timeout = if read { original_read } else { original_write };
++        let started = std::time::Instant::now();
 +        let result = (|| loop {
-+            crate::interrupt::check()?;
++            crate::interrupt::check().map_err(|_| {
++                std::io::Error::from(std::io::ErrorKind::TimedOut)
++            })?;
 +            let poll = Some(crate::interrupt::poll_duration());
 +            self.socket().set_read_timeout(poll)?;
 +            self.socket().set_write_timeout(poll)?;
-+            let result = match self {
-+                Self::Tcp(s) => s.flush(),
-+                Self::Tls(s) => s.flush(),
-+            };
-+            match result {
++            match io(self) {
 +                Err(e)
 +                    if matches!(
 +                        e.kind(),
@@ -424,68 +439,58 @@ index a69a0a5..2ba7002 100644
 +                            | std::io::ErrorKind::Interrupted
 +                    ) =>
 +                {
-+                    continue;
++                    if timeout.is_some_and(|d| started.elapsed() >= d) {
++                        return Err(e);
++                    }
 +                }
-+                other => return other.map_err(Error::from),
++                other => return other,
 +            }
 +        })();
 +        let _ = self.socket().set_read_timeout(original_read);
 +        let _ = self.socket().set_write_timeout(original_write);
 +        result
 +    }
++
+     /// Checks the operation on the socket, and if it it fails, checks the type
+     /// of failure to see if the failure has resulted in a dead connection. In
+     /// that case, make sure the socket is marked empty.
+@@ -87,10 +137,13 @@ impl LowLevelTransport {
  
-     /// Returns the read timeout associated with the low level transport.
-     pub(crate) fn get_read_timeout(
-@@ -116,10 +157,45 @@ impl LowLevelTransport {
-     /// Reads bytes from the low level transport and returns the number of
-     /// bytes read.
-     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+     /// Flushes all data to the low level transport.
+     fn flush(&mut self) -> std::io::Result<()> {
 -        match self {
--            Self::Tcp(s) => Ok(s.read(buf)?),
--            Self::Tls(s) => Ok(s.read(buf)?),
-+        if !crate::interrupt::enabled() {
-+            return match self {
-+                Self::Tcp(s) => Ok(s.read(buf)?),
-+                Self::Tls(s) => Ok(s.read(buf)?),
-+            };
-         }
-+        let original = self.socket().read_timeout()?;
-+        let original_write = self.socket().write_timeout()?;
-+        let started = std::time::Instant::now();
-+        let result = (|| loop {
-+            crate::interrupt::check()?;
-+            self.socket()
-+                .set_read_timeout(Some(crate::interrupt::poll_duration()))?;
-+            self.socket()
-+                .set_write_timeout(Some(crate::interrupt::poll_duration()))?;
-+            let result = match self {
-+                Self::Tcp(s) => s.read(buf),
-+                Self::Tls(s) => s.read(buf),
-+            };
-+            match result {
-+                Ok(n) => return Ok(n),
-+                Err(e)
-+                    if matches!(
-+                        e.kind(),
-+                        std::io::ErrorKind::WouldBlock
-+                            | std::io::ErrorKind::TimedOut
-+                            | std::io::ErrorKind::Interrupted
-+                    ) =>
-+                {
-+                    if original.is_some_and(|d| started.elapsed() >= d) {
-+                        return Err(e.into());
-+                    }
-+                }
-+                Err(e) => return Err(e.into()),
-+            }
-+        })();
-+        let _ = self.socket().set_read_timeout(original);
-+        let _ = self.socket().set_write_timeout(original_write);
-+        result
+-            Self::Tcp(s) => s.flush(),
+-            Self::Tls(s) => s.flush(),
+-        }
++        self.poll_io(
++            |t| match t {
++                Self::Tcp(s) => s.flush(),
++                Self::Tls(s) => s.flush(),
++            },
++            false,
++        )
      }
  
-     /// Sets the read timeout for the low level transport.
-@@ -136,24 +212,67 @@ impl LowLevelTransport {
+     /// Returns the read timeout associated with the low level transport.
+@@ -144,10 +197,13 @@ impl LowLevelTransport {
+     /// Reads bytes from the low level transport and returns the number of
+     /// bytes read.
+     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+-        match self {
+-            Self::Tcp(s) => s.read(buf),
+-            Self::Tls(s) => s.read(buf),
+-        }
++        self.poll_io(
++            |t| match t {
++                Self::Tcp(s) => s.read(buf),
++                Self::Tls(s) => s.read(buf),
++            },
++            true,
++        )
+     }
+ 
+     /// Sets the read and write timeouts for the low level transport.
+@@ -165,24 +221,37 @@ impl LowLevelTransport {
  
      /// Shuts down the low-level transport.
      fn shutdown(&mut self) -> Result<(), Error> {
@@ -502,103 +507,58 @@ index a69a0a5..2ba7002 100644
 +            s.conn.send_close_notify();
 +        }
 +        self.flush()?;
-+        let _ = self.socket().shutdown(std::net::Shutdown::Both);
++        self.abort();
          Ok(())
      }
  
      /// Writes bytes to the low level transport.
-     fn write_all(&mut self, data: &[u8]) -> Result<(), Error> {
+     fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
 -        match self {
--            Self::Tcp(s) => Ok(s.write_all(data)?),
--            Self::Tls(s) => Ok(s.write_all(data)?),
+-            Self::Tcp(s) => s.write_all(data),
+-            Self::Tls(s) => s.write_all(data),
 +        if !crate::interrupt::enabled() {
 +            return match self {
-+                Self::Tcp(s) => Ok(s.write_all(data)?),
-+                Self::Tls(s) => Ok(s.write_all(data)?),
++                Self::Tcp(s) => s.write_all(data),
++                Self::Tls(s) => s.write_all(data),
 +            };
-         }
-+        let original = self.socket().write_timeout()?;
-+        let original_read = self.socket().read_timeout()?;
-+        let started = std::time::Instant::now();
-+        let result = (|| {
-+            let mut offset = 0;
-+            while offset < data.len() {
-+                crate::interrupt::check()?;
-+                self.socket().set_write_timeout(Some(
-+                    crate::interrupt::poll_duration(),
-+                ))?;
-+                self.socket().set_read_timeout(Some(
-+                    crate::interrupt::poll_duration(),
-+                ))?;
-+                let result = match self {
-+                    Self::Tcp(s) => s.write(&data[offset..]),
-+                    Self::Tls(s) => s.write(&data[offset..]),
-+                };
-+                match result {
-+                    Ok(0) => {
-+                        return Err(std::io::Error::from(
-+                            std::io::ErrorKind::WriteZero,
-+                        )
-+                        .into());
-+                    }
-+                    Ok(n) => offset += n,
-+                    Err(e)
-+                        if matches!(
-+                            e.kind(),
-+                            std::io::ErrorKind::WouldBlock
-+                                | std::io::ErrorKind::TimedOut
-+                                | std::io::ErrorKind::Interrupted
-+                        ) =>
-+                    {
-+                        if original.is_some_and(|d| started.elapsed() >= d) {
-+                            return Err(e.into());
-+                        }
-+                    }
-+                    Err(e) => return Err(e.into()),
-+                }
++        }
++        let mut remaining = data;
++        while !remaining.is_empty() {
++            let n = self.poll_io(
++                |t| match t {
++                    Self::Tcp(s) => s.write(remaining),
++                    Self::Tls(s) => s.write(remaining),
++                },
++                false,
++            )?;
++            if n == 0 {
++                return Err(std::io::ErrorKind::WriteZero.into());
 +            }
-+            Ok(())
-+        })();
-+        let _ = self.socket().set_write_timeout(original);
-+        let _ = self.socket().set_read_timeout(original_read);
-+        result
++            remaining = &remaining[n..];
+         }
++        Ok(())
      }
  }
  
-@@ -249,10 +368,13 @@ impl Transport {
-         if self.residual_bytes <= 4 {
-             return None;
-         }
--        self.last_packet_bytes = self.get_packet_size();
--        if self.residual_bytes < self.last_packet_bytes {
-+        let packet_bytes = self.get_packet_size();
-+        if self.residual_bytes < packet_bytes {
-+            // Only a packet actually returned to the caller may be compacted
-+            // on the next receive (including reentry during break recovery).
-             return None;
-         }
-+        self.last_packet_bytes = packet_bytes;
-         self.residual_bytes -= self.last_packet_bytes;
-         let packet_buf = &self.read_buf[0..self.last_packet_bytes];
-         if self.print_packets {
-@@ -314,6 +436,16 @@ impl Transport {
-         Ok(())
+@@ -340,6 +409,17 @@ impl Transport {
+         })
      }
  
 +    pub(crate) fn abort(&mut self) {
-+        if let Some(mut transport) = self.low_level_transport.take() {
-+            transport.abort();
++        if let Some(mut t) = self.low_level_transport.take() {
++            t.abort();
 +        }
-+        self.residual_bytes = 0;
-+        self.last_packet_bytes = 0;
++        self.available_bytes = 0;
++        self.used_bytes = 0;
 +    }
 +    pub(crate) fn is_connected(&self) -> bool {
 +        self.low_level_transport.is_some()
 +    }
++
      /// Closes the TCP connection to the database.
      pub(crate) fn close(&mut self) -> Result<(), Error> {
          if self.print_packets {
-@@ -598,3 +730,57 @@ impl rustls::client::ResolvesClientCert for CustomClientCertResolver {
+@@ -642,3 +722,57 @@ impl rustls::client::ResolvesClientCert for CustomClientCertResolver {
          self.key.is_some()
      }
  }
@@ -631,7 +591,7 @@ index a69a0a5..2ba7002 100644
 +        assert!(transport.receive_packet().is_err());
 +        assert_eq!(guard.status().reason, 2);
 +        assert!(crate::interrupt::start_recovery());
-+        assert_eq!(transport.receive_packet().unwrap().packet_type, 6);
++        assert_eq!(transport.receive_packet().unwrap().packet_type(), 6);
 +        assert!(transport.receive_packet().unwrap().has_reset_marker());
 +        assert_eq!(transport.get_read_timeout().unwrap(), None);
 +        transport.abort();
@@ -658,23 +618,21 @@ index a69a0a5..2ba7002 100644
 +}
 diff --git a/src/interrupt.rs b/src/interrupt.rs
 new file mode 100644
-index 0000000..4d0bc2e
+index 0000000..71b4471
 --- /dev/null
 +++ b/src/interrupt.rs
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,204 @@
 +// SPDX-License-Identifier: UPL-1.0 OR Apache-2.0
 +//! Scoped, same-thread cancellation for synchronous thin operations.
 +//! The callback must only inspect host flags: no unwind, allocation or driver reentry.
 +use crate::Error;
 +use std::cell::{Cell, RefCell};
-+use std::ffi::c_void;
 +use std::rc::Rc;
 +use std::time::{Duration, Instant};
 +
-+pub type CancelCheck = unsafe extern "C" fn(*mut c_void) -> u32;
++pub type CancelCheck = Box<dyn Fn() -> u32>;
 +struct State {
 +    check: Option<CancelCheck>,
-+    context: *mut c_void,
 +    poll: Duration,
 +    deadline: Option<Instant>,
 +    recovery_budget: Duration,
@@ -699,19 +657,15 @@ index 0000000..4d0bc2e
 +    pub failed: bool,
 +}
 +impl InterruptGuard {
-+    /// # Safety
-+    /// The callback and context must remain valid until this guard is dropped.
-+    /// Callback may not unwind, longjmp, or reenter this driver.
-+    pub unsafe fn new(
++    /// Callback must not unwind, longjmp, or reenter this driver.
++    pub fn new(
 +        check: Option<CancelCheck>,
-+        context: *mut c_void,
 +        deadline: Option<Instant>,
 +        poll: Duration,
 +        recovery_budget: Duration,
 +    ) -> Self {
 +        let state = Rc::new(State {
 +            check,
-+            context,
 +            deadline,
 +            poll,
 +            recovery_budget,
@@ -763,8 +717,8 @@ index 0000000..4d0bc2e
 +            return Ok(());
 +        }
 +        let mut reason = s.reason.get();
-+        if let Some(check) = s.check {
-+            reason |= unsafe { check(s.context) } & 7;
++        if let Some(check) = &s.check {
++            reason |= check() & 7;
 +        }
 +        if s.deadline.is_some_and(|d| Instant::now() >= d) {
 +            reason |= 2;
@@ -822,30 +776,34 @@ index 0000000..4d0bc2e
 +}
 +
 +#[cfg(test)]
++pub(crate) fn test_guard(deadline: Instant) -> InterruptGuard {
++    InterruptGuard::new(
++        None,
++        Some(deadline),
++        Duration::from_millis(5),
++        Duration::from_secs(1),
++    )
++}
++
++#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    unsafe extern "C" fn flag(context: *mut c_void) -> u32 {
-+        unsafe { *context.cast::<u32>() }
-+    }
 +    #[test]
 +    fn scoped_flags_deadline_and_recovery_budget() {
-+        let mut reason = 0u32;
-+        let guard = unsafe {
-+            InterruptGuard::new(
-+                Some(flag),
-+                (&mut reason as *mut u32).cast(),
-+                None,
-+                Duration::from_millis(10),
-+                Duration::from_millis(100),
-+            )
-+        };
++        let reason = Rc::new(Cell::new(0u32));
++        let captured = reason.clone();
++        let guard = InterruptGuard::new(
++            Some(Box::new(move || captured.get())),
++            None,
++            Duration::from_millis(10),
++            Duration::from_millis(100),
++        );
 +        assert!(check().is_ok());
-+        reason = 0x81;
++        reason.set(0x81);
 +        assert!(check().is_err());
 +        assert_eq!(guard.status().reason, 1);
 +        assert!(start_recovery());
 +        assert!(!start_recovery());
-+        // Recovery ignores the original cancellation flag and original deadline.
 +        assert!(check().is_ok());
 +        guard
 +            .state
@@ -853,15 +811,12 @@ index 0000000..4d0bc2e
 +            .set(Some(Instant::now() - Duration::from_millis(1)));
 +        assert!(check().is_err());
 +        assert!(guard.status().failed);
-+        let nested = unsafe {
-+            InterruptGuard::new(
-+                None,
-+                std::ptr::null_mut(),
-+                Some(Instant::now()),
-+                Duration::from_millis(10),
-+                Duration::from_millis(100),
-+            )
-+        };
++        let nested = InterruptGuard::new(
++            None,
++            Some(Instant::now()),
++            Duration::from_millis(10),
++            Duration::from_millis(100),
++        );
 +        assert!(check().is_err());
 +        assert_eq!(nested.status().reason, 2);
 +        drop(nested);
@@ -869,20 +824,5 @@ index 0000000..4d0bc2e
 +        drop(guard);
 +        assert!(!enabled());
 +        assert!(check().is_ok());
-+        assert_eq!(reason, 0x81);
-+    }
-+}
-+
-+#[cfg(test)]
-+pub(crate) fn test_guard(deadline: Instant) -> InterruptGuard {
-+    // No callback/context is exposed by this safe test helper.
-+    unsafe {
-+        InterruptGuard::new(
-+            None,
-+            std::ptr::null_mut(),
-+            Some(deadline),
-+            Duration::from_millis(5),
-+            Duration::from_secs(1),
-+        )
 +    }
 +}
