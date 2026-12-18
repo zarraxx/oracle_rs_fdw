@@ -1,0 +1,194 @@
+name: Oracle integration
+
+on:
+  push:
+    branches: [rust]
+  pull_request:
+    branches: [rust]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracle-integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    name: PG 18.6 / Oracle Free / Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: oracle_rs_fdw
+    env:
+      CI_RESULTS: ${{ github.workspace }}/oracle_rs_fdw/test-results/ci
+      PGHOST: /tmp/oracle-rs-ci
+      PGPORT: '55418'
+      PGUSER: fdw_ci
+      PGDATABASE: postgres
+      TWO_TASK: //127.0.0.1:21521/FREEPDB1
+      ORACLE_CONTAINER: oracle-rs-ci
+      CONTAINER_CLI: docker
+      CARGO_BUILD_JOBS: '2'
+      RUSTFLAGS: -C relocation-model=pic
+
+    steps:
+      - name: Check out FDW
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: oracle_rs_fdw
+          persist-credentials: false
+
+      - name: Check out pinned Oracle Rust driver
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: oracle/rust-oracledb
+          ref: fca611c868ecf537ea686143fcea6242179830a0 # v26.0.0-beta.7
+          path: rust-oracledb
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Install build and runtime tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake make pkg-config unzip xz-utils libaio1t64 libnsl2
+          mkdir -p "$CI_RESULTS"
+          echo "PG_DIST=$RUNNER_TEMP/postgresql18_dist-x86_64-unknown-linux-gnu" >> "$GITHUB_ENV"
+          rustc --version | tee "$CI_RESULTS/rust-version.log"
+          clang --version | tee "$CI_RESULTS/clang-version.log"
+
+      - name: Start isolated Oracle container
+        run: |
+          # Pin Oracle 23.26.3, the database version used by the local baseline.
+          docker run -d --name "$ORACLE_CONTAINER" --shm-size=1g \
+            -p 127.0.0.1:21521:1521 \
+            -e ORACLE_PASSWORD=FdwCi_2026 -e APP_USER=SCOTT -e APP_USER_PASSWORD=tiger \
+            gvenzl/oracle-free@sha256:fa60aac227b9e69ffdb7c95ae577f0871f226fb95651be52f8b73242df22fff9
+          docker inspect "$ORACLE_CONTAINER" --format '{{.Image}}' > "$CI_RESULTS/oracle-image.log"
+
+      - name: Download and verify PostgreSQL distribution and OCI baseline client
+        run: |
+          curl --fail --location --retry 4 \
+            https://github.com/zarraxx/develop_suit/releases/download/postgresql18_dist-18.6/postgresql18_dist-x86_64-unknown-linux-gnu.tar.xz \
+            -o "$RUNNER_TEMP/postgresql18.tar.xz"
+          echo "d47f092bf7aa7f708ccbad2d650a5325810506f47595ffc2d35a598fea80ad9a  $RUNNER_TEMP/postgresql18.tar.xz" | sha256sum --check | tee "$CI_RESULTS/download-checksums.log"
+          tar -xJf "$RUNNER_TEMP/postgresql18.tar.xz" -C "$RUNNER_TEMP"
+          curl --fail --location --retry 4 \
+            https://download.oracle.com/otn_software/linux/instantclient/2326400/instantclient-basic-linux.x64-23.26.4.0.0.zip \
+            -o "$RUNNER_TEMP/instantclient.zip"
+          echo "cab59aa3b411b3b50898e456fa9aabfe48d67e25cbc1bb23303800390ce7de26  $RUNNER_TEMP/instantclient.zip" | sha256sum --check | tee -a "$CI_RESULTS/download-checksums.log"
+          unzip -q "$RUNNER_TEMP/instantclient.zip" -d "$RUNNER_TEMP/vendor"
+          # Ubuntu 24.04 uses the t64 soname; OCI requires libaio.so.1.
+          ln -s /usr/lib/x86_64-linux-gnu/libaio.so.1t64 "$RUNNER_TEMP/vendor/libaio.so.1"
+          echo "$PG_DIST/bin" >> "$GITHUB_PATH"
+          {
+            echo "PG_CONFIG=$PG_DIST/bin/pg_config"
+            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/vendor/instantclient_23_26:$RUNNER_TEMP/vendor"
+          } >> "$GITHUB_ENV"
+          test -f "$PG_DIST/lib/oracle_fdw.so"
+          test -f "$PG_DIST/share/extension/oracle_fdw.control"
+          sha256sum "$PG_DIST/bin/postgres" "$PG_DIST/lib/oracle_fdw.so" > "$CI_RESULTS/baseline-binaries.sha256"
+
+      - name: Build Rust FDW and check ABI
+        run: |
+          bash dev/prepare-driver.sh
+          cargo fetch --locked --manifest-path sdk/Cargo.toml
+          bash dev/build-rust.sh -j2 2>&1 | tee "$CI_RESULTS/build.log"
+          cargo test --offline --locked --manifest-path sdk/Cargo.toml 2>&1 | tee "$CI_RESULTS/sdk-unit.log"
+          cargo clippy --offline --locked --manifest-path sdk/Cargo.toml --all-targets -- -D warnings 2>&1 | tee "$CI_RESULTS/clippy.log"
+          python3 dev/check-rsdk-abi.py 2>&1 | tee "$CI_RESULTS/abi.log"
+          readelf -d build/rust/oracle_rs_fdw.so > "$CI_RESULTS/rust-elf.log"
+          if grep -E 'NEEDED.*(clntsh|nnz|occi)' "$CI_RESULTS/rust-elf.log"; then
+            echo 'Rust backend unexpectedly depends on OCI' >&2
+            exit 1
+          fi
+
+      - name: Wait for Oracle and provision upstream test grants
+        run: |
+          ready=false
+          for attempt in {1..120}; do
+            if docker exec "$ORACLE_CONTAINER" healthcheck.sh > /dev/null 2>&1; then
+              ready=true
+              break
+            fi
+            echo "Waiting for Oracle ($attempt/120)"
+            sleep 5
+          done
+          if [[ "$ready" != true ]]; then
+            docker logs "$ORACLE_CONTAINER"
+            exit 1
+          fi
+          docker exec -i "$ORACLE_CONTAINER" sqlplus -s / as sysdba <<'SQL' | tee "$CI_RESULTS/oracle-setup.log"
+          WHENEVER OSERROR EXIT FAILURE
+          WHENEVER SQLERROR EXIT FAILURE
+          ALTER SESSION SET CONTAINER=FREEPDB1;
+          GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE MATERIALIZED VIEW TO SCOTT;
+          ALTER USER SCOTT QUOTA UNLIMITED ON USERS;
+          GRANT SELECT ON SYS.V_$SQL TO SCOTT;
+          GRANT SELECT ON SYS.V_$SQL_PLAN TO SCOTT;
+          SELECT banner_full FROM v$version;
+          EXIT
+          SQL
+
+      - name: Initialize PostgreSQL 18.6
+        run: |
+          mkdir -p "$PGHOST"
+          initdb -D "$RUNNER_TEMP/pgdata" -U "$PGUSER" --encoding=UTF8 --locale=C \
+            --auth-local=trust --auth-host=trust > "$CI_RESULTS/initdb.log"
+          pg_ctl -D "$RUNNER_TEMP/pgdata" -l "$CI_RESULTS/postgres.log" \
+            -o "-h 127.0.0.1 -p $PGPORT -k $PGHOST -c timezone=UTC" -w start
+          psql -X -v ON_ERROR_STOP=1 -c 'SELECT version();' \
+            -c 'CREATE EXTENSION oracle_fdw;' -c 'SELECT oracle_diag();' > "$CI_RESULTS/postgresql-version.log"
+
+      - name: Compare upstream main SQL, IMPORT and JOIN against original OCI
+        run: RESULT_DIR="$CI_RESULTS/upstream" bash dev/test-rust-upstream.sh
+
+      - name: Compare basic types, DML and transactions against original OCI
+        run: RESULT_DIR="$CI_RESULTS/basic" bash dev/test-rust-basic.sh
+
+      - name: Compare non-GIS types and check large values and BFILE
+        run: RESULT_DIR="$CI_RESULTS/types" bash dev/test-rust-types.sh
+
+      - name: Check coexistence and error recovery
+        run: RESULT_DIR="$CI_RESULTS/bridge" bash dev/test-rust-m1.sh
+
+      - name: Check active cancellation with both loading orders
+        run: |
+          RESULT_DIR="$CI_RESULTS/cancel-oci-first" python3 dev/test-rust-cancel.py
+          RUST_LOAD_FIRST=1 RESULT_DIR="$CI_RESULTS/cancel-rust-first" python3 dev/test-rust-cancel.py
+
+      - name: Collect diagnostics and stop services
+        if: always()
+        run: |
+          mkdir -p "$CI_RESULTS"
+          docker logs "$ORACLE_CONTAINER" > "$CI_RESULTS/oracle-container.log" 2>&1 || true
+          if [[ -x "$PG_DIST/bin/pg_ctl" && -d "$RUNNER_TEMP/pgdata" ]]; then
+            "$PG_DIST/bin/pg_ctl" -D "$RUNNER_TEMP/pgdata" -m immediate -w stop || true
+          fi
+          if [[ -f "$CI_RESULTS/baseline-binaries.sha256" ]]; then
+            sha256sum --check "$CI_RESULTS/baseline-binaries.sha256" > "$CI_RESULTS/baseline-preserved.log" 2>&1
+          fi
+          docker rm -f "$ORACLE_CONTAINER" || true
+          {
+            echo '### Oracle integration'
+            echo 'PostgreSQL 18.6 release distribution; pinned Oracle Free container; original OCI vs Rust output comparison.'
+            echo 'Upstream SQL coverage: main (non-GIS), IMPORT and JOIN. GIS is excluded from the Rust backend.'
+            echo 'See the uploaded oracle-integration-logs artifact for SQL, outputs, diffs and server logs.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SQL, output differences and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: oracle-integration-logs
+          path: oracle_rs_fdw/test-results/ci/
+          if-no-files-found: warn
+          retention-days: 14

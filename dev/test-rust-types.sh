@@ -3,12 +3,13 @@ set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 results="${RESULT_DIR:-$project_root/test-results/m3-types-$(date +%Y%m%d-%H%M%S)}"
 container="${ORACLE_CONTAINER:-oracle-fdw-baseline-20261104}"
+container_cli="${CONTAINER_CLI:-podman}"
 : "${PGHOST:?Use the dedicated test cluster}"
 : "${PGPORT:?Use the dedicated test cluster}"
 mkdir -p "$results"
 # A dedicated BFILE fixture. The existing baseline container runs Oracle Free.
-podman exec "$container" bash -c "mkdir -p /tmp/rs_m3_fixture; printf '\\000\\001\\200\\377oracle-rs-fdw' > /tmp/rs_m3_fixture/fixture.bin"
-podman exec -i "$container" sqlplus -s / as sysdba > "$results/bfile-setup.log" <<'SQL'
+"$container_cli" exec "$container" bash -c "mkdir -p /tmp/rs_m3_fixture; printf '\\000\\001\\200\\377oracle-rs-fdw' > /tmp/rs_m3_fixture/fixture.bin"
+"$container_cli" exec -i "$container" sqlplus -s / as sysdba > "$results/bfile-setup.log" <<'SQL'
 WHENEVER SQLERROR EXIT FAILURE
 ALTER SESSION SET CONTAINER=FREEPDB1;
 CREATE OR REPLACE DIRECTORY RS_M3_DIR AS '/tmp/rs_m3_fixture';

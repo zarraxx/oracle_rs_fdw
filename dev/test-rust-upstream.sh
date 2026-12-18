@@ -26,6 +26,7 @@ print('\\set ON_ERROR_STOP off\n\\set VERBOSITY sqlstate')
 print(s)
 print('\\set ON_ERROR_STOP on')
 print((root/'sql/oracle_rs_import.sql').read_text())
+print((root/'sql/oracle_rs_join.sql').read_text())
 PY
 for backend in oci rust; do
     db="oracle_rs_upstream_${backend}_${BASHPID}"
@@ -49,4 +50,4 @@ actual=re.findall(r'ERROR:  ([A-Z0-9]{5})',Path(sys.argv[1]).read_text())
 expected=['HV00L','23505','HV00L','HV00L','22021','HV004','HV004','42704']
 assert actual==expected, (actual,expected)
 PY
-printf 'PASS: upstream non-GIS SQL and IMPORT match OCI: %s\n' "$results"
+printf 'PASS: upstream non-GIS SQL, IMPORT and JOIN match OCI: %s\n' "$results"

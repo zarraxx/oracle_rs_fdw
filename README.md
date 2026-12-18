@@ -66,6 +66,12 @@ bash dev/build-oci.sh install
 静态库的 [API/ABI 草案](docs/STATICLIB_ABI.md) 与 [C 头文件](include/rsdk.h) 面向 Linux x86_64/AArch64/RISC-V64/LoongArch64，暂不考虑 Windows/macOS。新兼容层为 `oracle_rust_utils.c`，原实现保留为 `oracle_oci_utils.c`。通过 `bash dev/build-rust.sh -j2` 构建 Rust 开发库，支持范围、依赖和验证方法见 [M3 实现记录](docs/M3_TYPES_IMPORT.md)。当前 capabilities=0x7f；主动取消通过 TCP 验收，GIS 未实现，TCPS 尚未验收。构建会检查并应用固定 revision 的驱动补丁。
 
 
+## 自动集成测试
+
+GitHub Actions [Oracle integration](https://github.com/zarraxx/oracle_rs_fdw/actions/workflows/integration.yml) 在 `rust` 分支 push、PR 和手动运行时启动。它下载指定的 PG 18.6 发行包，启动独立 Oracle Docker 容器，自动授权、初始化 PG、构建 Rust 扩展并执行上游主 SQL（非 GIS）、IMPORT 和 JOIN，与发行包内原版 OCI `oracle_fdw` 的实际输出严格对照。
+
+类型/大值、事务、共存和取消也会执行，失败时上传 SQL、日志和 diff。流程及固定依赖见 [CI 说明](docs/CI_INTEGRATION.md)。
+
 ## 测试
 
 基础类型对比：`source ../tests/oracle_fdw_baseline/env.sh` 后执行 `bash dev/test-rust-basic.sh`。脚本顺序运行原 OCI 和 Rust 两个独立数据库，对同一份基础用例输出做严格 diff；不覆盖安装库。
