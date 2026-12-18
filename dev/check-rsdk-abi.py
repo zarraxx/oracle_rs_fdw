@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Cross-compiler layout and C-to-Rust archive-link verification; no DB needed."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -23,7 +24,12 @@ def main():
          '#include <string.h>', '#include <assert.h>',
          '_Static_assert(sizeof(void *) == 8, "64-bit pointers required");',
          'int main(void) {']
-    rust = ['use oracle_rs_fdw_sdk::abi::*;', 'use std::mem::{size_of, align_of, offset_of};', 'fn main() {']
+    # Compile the exact ABI module used by the SDK. Do not depend on Cargo's
+    # internal rlib/dependency directory layout (changed in newer toolchains).
+    # The C executable below still links and calls the actual SDK archive.
+    rust = ['#[allow(dead_code)]',
+            f'#[path = {json.dumps(str(ROOT / "sdk/src/abi.rs"))}] mod abi;',
+            'use abi::*;', 'use std::mem::{size_of, align_of, offset_of};', 'fn main() {']
     for name, fields in structs:
         c.append(f'printf("{name} %zu %zu\\n", sizeof({name}), _Alignof({name}));')
         rust.append(f'println!("{name} {{}} {{}}", size_of::<{name}>(), align_of::<{name}>());')
@@ -61,9 +67,8 @@ def main():
              "-ldl", "-lpthread", "-lm", "-o", str(temp / "c-layout")])
         run([cc, "-std=c++11", "-x", "c++", "-fsyntax-only", "-I" + str(ROOT / "include"),
              "-include", "rsdk.h", "/dev/null"])
-        run(["rustc", "--edition=2021", str(temp / "layout.rs"), "--extern",
-             "oracle_rs_fdw_sdk=" + str(target / "release/liboracle_rs_fdw_sdk.rlib"),
-             "-L", "dependency=" + str(target / "release/deps"), "-o", str(temp / "rust-layout")])
+        run(["rustc", "--edition=2021", str(temp / "layout.rs"),
+             "-o", str(temp / "rust-layout")])
         c_out = run([str(temp / "c-layout")])
         rust_out = run([str(temp / "rust-layout")])
         if c_out != rust_out:
